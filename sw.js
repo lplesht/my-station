@@ -1,4 +1,4 @@
-const CACHE = 'rail-station-v11';
+const CACHE = 'rail-station-v12';
 const FILES = ['./', './index.html', './stations.js', './tracks.js', './manifest.webmanifest', './icon-180.png', './icon-512.png'];
 
 self.addEventListener('install', (e) => {

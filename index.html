@@ -44,6 +44,27 @@
   #strip .train { fill:#ffd54a; stroke:#0b1d2e; stroke-width:2; }
   #strip .halo { fill:#ffd54a; opacity:.25; }
   #strip .train.approx { fill:none; stroke:#ffd54a; stroke-width:3; stroke-dasharray:3 3; }
+  #meter { direction:ltr; position:fixed; left:7px; top:50%; transform:translateY(-50%); display:flex; align-items:flex-end; gap:2px;
+    height:22px; pointer-events:none; }
+  #meter i { display:block; width:4px; border-radius:1.5px; background:#2c4660; }
+  #meter i:nth-child(1) { height:6px; } #meter i:nth-child(2) { height:11px; }
+  #meter i:nth-child(3) { height:16px; } #meter i:nth-child(4) { height:22px; }
+  #meter i.on { background:var(--m); }
+  #meterlbl { position:fixed; left:5px; top:calc(50% + 17px); font-size:8px; letter-spacing:.3px; color:#5d7890; pointer-events:none; }
+  #info { position:fixed; top:calc(env(safe-area-inset-top) + 10px); right:14px; width:32px; height:32px; border-radius:50%;
+    border:1.5px solid #3a5570; background:rgba(11,29,46,.7); color:var(--sub); font:italic 700 17px/1 Georgia,serif;
+    display:flex; align-items:center; justify-content:center; cursor:pointer; padding:0; z-index:5; }
+  #sheet { position:fixed; inset:0; background:rgba(0,0,0,.55); display:flex; align-items:center; justify-content:center;
+    padding:24px 16px; z-index:10; }
+  #sheet[hidden] { display:none; }
+  #sheet .card { background:#10283e; border:1px solid #2c4660; border-radius:18px; padding:20px 18px 14px; max-width:420px;
+    max-height:86vh; overflow:auto; font-size:14px; line-height:1.55; color:var(--ink); }
+  #sheet h2 { margin:0 0 10px; font-size:18px; }
+  #sheet p { margin:0 0 10px; color:#cfdeec; }
+  #sheet .warn { color:#ffd9a0; }
+  #sheet small { display:block; color:var(--sub); font-size:11.5px; margin-top:6px; }
+  #sheet button { display:block; margin:12px auto 0; background:var(--ring); color:#fff; border:0; border-radius:20px;
+    padding:8px 28px; font:600 14px inherit; font-family:inherit; cursor:pointer; }
   #credit { position:fixed; left:0; right:0; bottom:0; text-align:center; font-size:10px; color:#5d7890;
     padding:10px 8px calc(6px + env(safe-area-inset-bottom)); }
   #dbg { position:fixed; left:0; right:0; bottom:34px; margin:0; padding:10px 16px calc(10px + env(safe-area-inset-bottom));
@@ -58,6 +79,19 @@
   <div id="note">לחץ כדי לבדוק</div>
 </button>
 <svg id="strip" viewBox="0 0 320 96" hidden aria-hidden="true"></svg>
+<div id="meter" aria-hidden="true"><i></i><i></i><i></i><i></i></div><div id="meterlbl" aria-hidden="true">GPS</div>
+<button id="info" type="button" aria-label="מידע על האפליקציה">i</button>
+<div id="sheet" hidden>
+  <div class="card" role="dialog" aria-modal="true" aria-labelledby="sheet-h">
+    <h2 id="sheet-h">על האפליקציה</h2>
+    <p>האפליקציה מציגה באיזו תחנת רכבת של רכבת ישראל אתה נמצא, או מה התחנה הבאה, לפי מיקום ה-GPS של הטלפון. החישוב נעשה במכשיר, עובד גם בלי אינטרנט, והמיקום שלך לא נשלח לשום מקום.</p>
+    <p>המד בצד מראה את איכות קליטת ה-GPS: ככל שיש יותר פסים, כך המיקום מדויק יותר.</p>
+    <p class="warn">הבהרה: המידע הוא הערכה בלבד ותלוי בקליטת ה-GPS. בתוך קרון, במנהרות ובמבנים המיקום עלול להיות חלש או שגוי. "משוער" פירושו ניחוש ולא מיקום מדויק. אין להסתמך על האפליקציה לצורך לוחות זמנים או החלטות בטיחות.</p>
+    <small>באייפון: הגדרות › פרטיות ואבטחה › שירותי מיקום › Safari Websites › Precise Location צריך להיות דלוק.<br>
+    תחנות: משרד התחבורה · מסילות: © תורמי OpenStreetMap</small>
+    <button type="button" id="sheet-close">סגור</button>
+  </div>
+</div>
 <pre id="dbg" hidden></pre>
 <div id="credit">תחנות: משרד התחבורה · מסילות: © תורמי OpenStreetMap</div>
 <script src="stations.js"></script>
@@ -246,13 +280,6 @@
     return out;
   }
 
-  function etaText(dir, gpsSpeed) {
-    var v = gpsSpeed > 3 ? gpsSpeed : (dir.speed > 3 ? dir.speed : 0);
-    if (!v) return '';
-    var min = Math.round(dir.rem / v / 60);
-    return ' · ' + (min < 1 ? 'פחות מדקה' : 'כ-' + min + ' דק׳');
-  }
-
   // --- פס המסלול: התחנות משני צידי המיקום והרכבת עליהן (בעברית: התקדמות מימין לשמאל) ---
   var NB = {};
   NET.forEach(function (t) {
@@ -364,8 +391,7 @@
   function noteText() {
     if (Date.now() - last.at > STALE_MS) return 'אין עדכון מיקום מאז ' + clock(last.at) + ' · לחץ לרענון';
     var r = last.r, line1 = '';
-    if (r.rem != null) line1 = fmtDist(r.rem) + last.eta + (r.approx ? ' · משוער' : '');
-    else if (r.approx) line1 = 'משוער';
+    if (r.approx) line1 = 'משוער';
     else if (r.far) line1 = fmtDist(r.d) + ' ממך';
     var q = last.acc > GOOD_ACC_M ? 'GPS חלש, ±' + fmtDist(last.acc) : 'דיוק GPS ±' + last.acc + ' מ׳';
     return (line1 ? line1 + '\n' : '') + q + ' · ' + clock(last.at);
@@ -379,7 +405,23 @@
     dbg.textContent = lastDebug + (flog.length ? '\n--\n' + flog.join('\n') : '');
   }
 
+  // מד קליטה: 0 פסים בלי מיקום עדכני, אחרת לפי הדיוק שדווח
+  function meter() {
+    var n = 0, c = '#4cd964';
+    if (last && Date.now() - last.at <= STALE_MS) {
+      var a = last.acc;
+      if (a <= 30) { n = 4; c = '#4cd964'; }
+      else if (a <= 75) { n = 3; c = '#a6d94c'; }
+      else if (a <= GOOD_ACC_M) { n = 2; c = '#ffd54a'; }
+      else { n = 1; c = '#ff6b5b'; }
+    }
+    var bars = document.getElementById('meter');
+    bars.style.setProperty('--m', c);
+    for (var i = 0; i < 4; i++) bars.children[i].className = i < n ? 'on' : '';
+  }
+
   function render() {
+    meter();
     last.r.note = noteText();
     show(last.r);
   }
@@ -404,11 +446,11 @@
       if (est && est.station !== undefined && gps != null && gps > 4) est = null;   // נעים: לא בתחנה
       var d = drDisplay(now, lat, lon, acc);
       if (d) {
-        last = { r: d, acc: acc, at: now, dr: true, fix: [lat, lon], eta: d.rem != null ? etaText({ rem: d.rem, speed: est.v }, null) : '' };
+        last = { r: d, acc: acc, at: now, dr: true, fix: [lat, lon] };
         tag = 'poor→estimate';
       } else {
         k = classify(lat, lon, acc, curTrack, curStation);
-        last = { r: guess(k), acc: acc, at: now, eta: '', fix: [lat, lon] };
+        last = { r: guess(k), acc: acc, at: now, fix: [lat, lon] };
         tag = 'poor→guess';
       }
     } else {
@@ -419,7 +461,7 @@
       if (k.kind === 'track' && dir) est = { tr: k.c.tr, s: k.c.s, toward: dir.toward, v: gps > 2 ? gps : dir.speed || null, t: now };
       else if (k.kind === 'station') est = { station: k.a.i, t: now };
       else est = null;
-      last = { r: display(k, dir), acc: acc, at: now, eta: dir ? etaText(dir, gps) : '' };
+      last = { r: display(k, dir), acc: acc, at: now };
       tag = k.kind + (dir ? '+dir' : '');
     }
     render();
@@ -480,18 +522,22 @@
   window.addEventListener('pageshow', resume);
   window.addEventListener('focus', resume);
   setInterval(function () {
+    meter();
     if (!last || watchId === null) return;
     if (last.dr) {
       var d = drDisplay(Date.now(), null, null, 0);
-      if (d) { last.r = d; last.eta = d.rem != null ? etaText({ rem: d.rem, speed: est.v }, null) : ''; show(Object.assign({}, d, { note: noteText() })); return; }
+      if (d) { last.r = d; show(Object.assign({}, d, { note: noteText() })); return; }
       // ההערכה פגה: חוזרים לניחוש לפי הדגימה האחרונה
-      last.dr = false; est = null; last.eta = '';
+      last.dr = false; est = null;
       last.r = guess(classify(last.fix[0], last.fix[1], last.acc, curTrack, curStation));
       render(); return;
     }
     note.textContent = noteText();
   }, 2000);
   // לחיצה על שורת המקור מציגה/מסתירה את לוח האבחון (גם באפליקציה שהותקנה במסך הבית)
+  var sheet = document.getElementById('sheet');
+  document.getElementById('info').addEventListener('click', function () { sheet.hidden = false; });
+  sheet.addEventListener('click', function (e) { if (e.target === sheet || e.target.id === 'sheet-close') sheet.hidden = true; });
   document.getElementById('credit').addEventListener('click', function () {
     DEBUG = !DEBUG;
     try { localStorage.setItem('dbg', DEBUG ? '1' : '0'); } catch (e) {}
