@@ -387,6 +387,126 @@
              view: { a: fwd ? tr.a : tr.b, b: est.toward, f: fwd ? s / tr.len : 1 - s / tr.len, dir: true } };
   }
 
+  // --- סינון לאורך המסילה: התפלגות הסתברות על "איפה על הרשת, ולאיזה כיוון", מתעדכנת בכל דגימה (גם גרועה) ---
+  // רכבת נמצאת רק על המסילה ונעה לפנים במהירות מוגבלת, אז כמה דגימות רועשות מצמצמות את האפשרויות
+  var BIN_M = 50, VMAX = 45, F = null;
+
+  function buildFilter() {
+    var f = { n: 0, lat: [], lon: [], trk: [], pos: [], first: [], cnt: [] }, from = {}, to = {};
+    NET.forEach(function (tr, ti) {
+      var cnt = Math.max(2, Math.round(tr.len / BIN_M) + 1), seg = 0;
+      f.first.push(f.n); f.cnt.push(cnt);
+      (from[tr.a] = from[tr.a] || []).push(ti);
+      (to[tr.b] = to[tr.b] || []).push(ti);
+      for (var b = 0; b < cnt; b++) {
+        var d = tr.len * b / (cnt - 1);
+        while (seg < tr.cum.length - 2 && tr.cum[seg + 1] < d) seg++;
+        var w = tr.cum[seg + 1] - tr.cum[seg], t = w ? (d - tr.cum[seg]) / w : 0;
+        f.lat.push(tr.p[2 * seg] + (tr.p[2 * seg + 2] - tr.p[2 * seg]) * t);
+        f.lon.push(tr.p[2 * seg + 1] + (tr.p[2 * seg + 3] - tr.p[2 * seg + 1]) * t);
+        f.trk.push(ti); f.pos.push(d); f.n++;
+      }
+    });
+    // מצב = 2*פח + כיוון (0: לכיוון הקצה b, 1: לכיוון a). הצעד הבא של כל מצב; בצומת מתפצלים לכל הקטעים שממשיכים
+    var nxt = [];
+    function junction(st, ti, out) {   // יוצאים מהתחנה st אל קטעים אחרים
+      (from[st] || []).forEach(function (u) { if (u !== ti) out.push(2 * (f.first[u] + 1)); });
+      (to[st] || []).forEach(function (u) { if (u !== ti) out.push(2 * (f.first[u] + f.cnt[u] - 2) + 1); });
+    }
+    for (var ti = 0; ti < NET.length; ti++) {
+      for (var b = 0; b < f.cnt[ti]; b++) {
+        var i = f.first[ti] + b, o0 = [], o1 = [];
+        if (b < f.cnt[ti] - 1) o0.push(2 * (i + 1)); else { junction(NET[ti].b, ti, o0); if (!o0.length) o0.push(2 * i + 1); }
+        if (b > 0) o1.push(2 * (i - 1) + 1); else { junction(NET[ti].a, ti, o1); if (!o1.length) o1.push(2 * i); }
+        nxt[2 * i] = o0; nxt[2 * i + 1] = o1;
+      }
+    }
+    var N2 = 2 * f.n, start = new Int32Array(N2 + 1), idx = [];
+    for (var k = 0; k < N2; k++) { start[k] = idx.length; for (var q = 0; q < nxt[k].length; q++) idx.push(nxt[k][q]); }
+    start[N2] = idx.length;
+    f.start = start; f.idx = new Int32Array(idx);
+    f.p = new Float32Array(N2); f.acc = new Float32Array(N2); f.cur = new Float32Array(N2); f.tmp = new Float32Array(N2);
+    f.t = null;
+    return f;
+  }
+
+  function shiftOnce(src, dst) {
+    dst.fill(0);
+    var st = F.start, ix = F.idx, N2 = src.length;
+    for (var i = 0; i < N2; i++) {
+      var m = src[i];
+      if (m < 1e-9) continue;
+      var a = st[i], b = st[i + 1], w = m / (b - a);
+      for (var j = a; j < b; j++) dst[ix[j]] += w;
+    }
+  }
+
+  function fStep(now, la, lo, acc, speed) {
+    if (!NET.length) return;
+    if (!F) F = buildFilter();
+    var N2 = 2 * F.n, p = F.p, dt = F.t == null ? 1e9 : (now - F.t) / 1000;
+    if (dt > 90) p.fill(1 / N2);
+    else if (dt > 0) {
+      var kmin = 0, kmax = Math.max(1, Math.ceil(VMAX * dt / BIN_M));
+      if (speed != null && speed > 2) { kmin = Math.floor(0.6 * speed * dt / BIN_M); kmax = Math.max(kmin + 1, Math.ceil(1.4 * speed * dt / BIN_M)); }
+      if (kmax > 80) p.fill(1 / N2);
+      else {
+        var cur = F.cur, tmp = F.tmp, sum = F.acc;
+        cur.set(p); sum.fill(0);
+        if (kmin === 0) sum.set(p);
+        for (var j = 1; j <= kmax; j++) {
+          shiftOnce(cur, tmp);
+          var sw = cur; cur = tmp; tmp = sw;
+          if (j >= kmin) for (var i = 0; i < N2; i++) sum[i] += cur[i];
+        }
+        var cntj = kmax - kmin + 1;
+        for (var i2 = 0; i2 < N2; i2++) p[i2] = sum[i2] / cntj;
+      }
+    }
+    F.t = now;
+    var kx = 111320 * Math.cos(la * Math.PI / 180), ky = 110540, sg = Math.max(acc, 20), cut2 = 16 * sg * sg, tot = 0;
+    for (var b = 0; b < F.n; b++) {
+      var dx = (F.lon[b] - lo) * kx, dy = (F.lat[b] - la) * ky, d2 = dx * dx + dy * dy;
+      var L = (d2 > cut2 ? 0 : Math.exp(-0.5 * d2 / (sg * sg))) + 1e-4;
+      p[2 * b] *= L; p[2 * b + 1] *= L; tot += p[2 * b] + p[2 * b + 1];
+    }
+    var mix = 0.02 / N2;   // מעט הסתברות בכל מקום, כדי להתאושש אם ננעלנו על מקום שגוי
+    for (var q = 0; q < N2; q++) p[q] = tot > 0 ? p[q] / tot * 0.98 + mix : 1 / N2;
+  }
+
+  // המקום הסביר ביותר, כמה מההסתברות נמצאת בטווח 400 מ׳ ממנו (ביטחון), והכיוון על אותו קטע
+  function fSummary() {
+    if (!F || F.t == null) return null;
+    var p = F.p, best = -1, bi = 0, b;
+    for (b = 0; b < F.n; b++) { var m = p[2 * b] + p[2 * b + 1]; if (m > best) { best = m; bi = b; } }
+    var la = F.lat[bi], lo = F.lon[bi], kx = 111320 * Math.cos(la * Math.PI / 180), ky = 110540, conf = 0, f0 = 0, f1 = 0;
+    for (b = 0; b < F.n; b++) {
+      var dx = (F.lon[b] - lo) * kx, dy = (F.lat[b] - la) * ky;
+      if (dx * dx + dy * dy > 160000) continue;
+      conf += p[2 * b] + p[2 * b + 1];
+      if (F.trk[b] === F.trk[bi]) { f0 += p[2 * b]; f1 += p[2 * b + 1]; }
+    }
+    return { tr: NET[F.trk[bi]], s: F.pos[bi], lat: la, lon: lo, conf: conf, pFwd: f0 + f1 > 0 ? f0 / (f0 + f1) : 0.5 };
+  }
+
+  function filterDisplay(S) {
+    if (!S || S.conf < 0.7) return null;
+    var near = stationsByDistance(S.lat, S.lon)[0], tr = S.tr, r;
+    if (near.d <= 200) r = display({ kind: 'station', a: near }, null);
+    else {
+      var dir = null;
+      if (S.pFwd >= 0.8 || S.pFwd <= 0.2) {
+        var fwd = S.pFwd >= 0.8;
+        dir = { toward: fwd ? tr.b : tr.a, rem: fwd ? tr.len - S.s : S.s };
+      }
+      r = display({ kind: 'track', a: near, c: { tr: tr, s: S.s, d: 0 }, cands: [] }, dir);
+      if (r.kicker === 'בדרך, בין') r.kicker = 'בערך בין';
+    }
+    r.approx = true;
+    return r;
+  }
+  window.__ft = { step: fStep, summary: fSummary, reset: function () { F = null; } };
+
   // ההערה מתחת לשם: מרחק/זמן לתחנה, דיוק ה-GPS ושעת העדכון; ואם המיקום לא מתעדכן, אזהרה
   function noteText() {
     if (Date.now() - last.at > STALE_MS) return 'אין עדכון מיקום מאז ' + clock(last.at) + ' · לחץ לרענון';
@@ -440,12 +560,16 @@
     var now = Date.now(), acc = Math.round(pos.coords.accuracy);
     var lat = pos.coords.latitude, lon = pos.coords.longitude, gps = pos.coords.speed;
     fixes++;
+    fStep(now, lat, lon, acc, gps != null && gps >= 0 ? gps : null);
     var k = null, dir = null, tag;
     if (acc > GOOD_ACC_M) {
       // GPS גרוע: לא סומכים על הנקודה. ממשיכים להעריך לפי הכיוון והמהירות, ורק בלי הערכה מציגים ניחוש מסומן
       if (est && est.station !== undefined && gps != null && gps > 4) est = null;   // נעים: לא בתחנה
-      var d = drDisplay(now, lat, lon, acc);
-      if (d) {
+      var fd = filterDisplay(fSummary()), d = fd ? null : drDisplay(now, lat, lon, acc);
+      if (fd) {
+        last = { r: fd, acc: acc, at: now, fix: [lat, lon] };
+        tag = 'poor→filter';
+      } else if (d) {
         last = { r: d, acc: acc, at: now, dr: true, fix: [lat, lon] };
         tag = 'poor→estimate';
       } else {
