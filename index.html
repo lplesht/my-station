@@ -489,6 +489,15 @@
     return { tr: NET[F.trk[bi]], s: F.pos[bi], lat: la, lon: lo, conf: conf, pFwd: f0 + f1 > 0 ? f0 / (f0 + f1) : 0.5 };
   }
 
+  // כיוון שנקבע מדגימות טובות: מחלישים בסינון את הכיוון ההפוך על אותו קטע, כדי שדגימות רועשות לא יהפכו אותו
+  function fSetDir(trId, toward) {
+    if (!F || F.t == null) return;
+    var wrong = toward === NET[trId].b ? 1 : 0, tot = 0, q, N2 = 2 * F.n;
+    for (var b = F.first[trId]; b < F.first[trId] + F.cnt[trId]; b++) F.p[2 * b + wrong] *= 0.03;
+    for (q = 0; q < N2; q++) tot += F.p[q];
+    if (tot > 0) for (q = 0; q < N2; q++) F.p[q] /= tot;
+  }
+
   function filterDisplay(S) {
     if (!S || S.conf < 0.7) return null;
     var near = stationsByDistance(S.lat, S.lon)[0], tr = S.tr, r;
@@ -581,7 +590,7 @@
       k = classify(lat, lon, acc, curTrack, curStation);
       curStation = k.kind === 'station' ? k.a.i : null;
       dir = k.kind === 'track' ? updateDir(k.c, acc, now) : null;
-      if (dir) dir.alts = alternatives(k, dir);
+      if (dir) { dir.alts = alternatives(k, dir); fSetDir(k.c.tr.id, dir.toward); }
       if (k.kind === 'track' && dir) est = { tr: k.c.tr, s: k.c.s, toward: dir.toward, v: gps > 2 ? gps : dir.speed || null, t: now };
       else if (k.kind === 'station') est = { station: k.a.i, t: now };
       else est = null;
