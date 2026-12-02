@@ -44,13 +44,13 @@
   #strip .train { fill:#ffd54a; stroke:#0b1d2e; stroke-width:2; }
   #strip .halo { fill:#ffd54a; opacity:.25; }
   #strip .train.approx { fill:none; stroke:#ffd54a; stroke-width:3; stroke-dasharray:3 3; }
-  #meter { direction:ltr; position:fixed; left:7px; top:50%; transform:translateY(-50%); display:flex; align-items:flex-end; gap:2px;
+  #meter { direction:ltr; position:fixed; left:16px; top:calc(env(safe-area-inset-top) + 10px); display:flex; align-items:flex-end; gap:2px;
     height:22px; pointer-events:none; }
   #meter i { display:block; width:4px; border-radius:1.5px; background:#2c4660; }
   #meter i:nth-child(1) { height:6px; } #meter i:nth-child(2) { height:11px; }
   #meter i:nth-child(3) { height:16px; } #meter i:nth-child(4) { height:22px; }
   #meter i.on { background:var(--m); }
-  #meterlbl { position:fixed; left:5px; top:calc(50% + 17px); font-size:8px; letter-spacing:.3px; color:#5d7890; pointer-events:none; }
+  #meterlbl { position:fixed; left:14px; top:calc(env(safe-area-inset-top) + 35px); font-size:8px; letter-spacing:.3px; color:#5d7890; pointer-events:none; }
   #info { position:fixed; top:calc(env(safe-area-inset-top) + 10px); right:14px; width:32px; height:32px; border-radius:50%;
     border:1.5px solid #3a5570; background:rgba(11,29,46,.7); color:var(--sub); font:italic 700 17px/1 Georgia,serif;
     display:flex; align-items:center; justify-content:center; cursor:pointer; padding:0; z-index:5; }
