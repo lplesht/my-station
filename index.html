@@ -67,6 +67,16 @@
     padding:8px 28px; font:600 14px inherit; font-family:inherit; cursor:pointer; }
   #credit { position:fixed; left:0; right:0; bottom:0; text-align:center; font-size:10px; color:#5d7890;
     padding:10px 8px calc(6px + env(safe-area-inset-bottom)); }
+  #recdot { position:fixed; left:6px; top:calc(env(safe-area-inset-top) + 48px); padding:6px 8px; font:700 10px/1 -apple-system,Arial,sans-serif;
+    color:#ff6b5b; letter-spacing:.4px; direction:ltr; cursor:pointer; z-index:5; background:none; border:0; }
+  #recdot[hidden] { display:none; }
+  #recdot.flash { color:#fff; }
+  #sheet .rec { border-top:1px solid #2c4660; margin-top:12px; padding-top:10px; }
+  #sheet .rec label { display:flex; gap:8px; align-items:center; font-weight:600; }
+  #sheet .rec input { width:18px; height:18px; }
+  #sheet .rec .row { display:flex; gap:8px; justify-content:center; }
+  #sheet .rec .row button { margin:8px 0 0; }
+  #sheet button.sec { background:#2c4660; }
   #dbg { position:fixed; left:0; right:0; bottom:34px; margin:0; padding:10px 16px calc(10px + env(safe-area-inset-bottom));
     direction:ltr; text-align:left; font:12px/1.5 ui-monospace,Menlo,monospace; color:var(--sub);
     background:rgba(0,0,0,.35); white-space:pre-wrap; }
@@ -91,9 +101,15 @@
     <p class="warn">הבהרה: המידע הוא הערכה בלבד ותלוי בקליטת ה-GPS. בתוך קרון, במנהרות ובמבנים המיקום עלול להיות חלש או שגוי. "משוער" פירושו ניחוש ולא מיקום מדויק. אין להסתמך על האפליקציה לצורך לוחות זמנים או החלטות בטיחות.</p>
     <small>באייפון: הגדרות › פרטיות ואבטחה › שירותי מיקום › Safari Websites › Precise Location צריך להיות דלוק.<br>
     תחנות: משרד התחבורה · מסילות: © תורמי OpenStreetMap · עיכובים: Open Bus Stride, הסדנה לידע ציבורי</small>
+    <div class="rec">
+      <label><input type="checkbox" id="rec-on"> הקלטת נסיעות לשיפור האפליקציה</label>
+      <small>ההקלטה (מיקומי GPS והחלטות האפליקציה) נשמרת רק בטלפון. בזמן נסיעה, כשמשהו לא נכון, לחץ על ● REC בפינה כדי לסמן את הרגע. "שלח הקלטה" פותח שיתוף של הקובץ.</small>
+      <div class="row"><button type="button" id="rec-send">שלח הקלטה</button><button type="button" id="rec-clear" class="sec">מחק</button></div>
+    </div>
     <button type="button" id="sheet-close">סגור</button>
   </div>
 </div>
+<button id="recdot" type="button" hidden aria-label="סמן בעיה ברגע הזה">● REC</button>
 <pre id="dbg" hidden></pre>
 <div id="credit">תחנות: משרד התחבורה · מסילות: © תורמי OpenStreetMap</div>
 <script src="stations.js"></script>
@@ -825,6 +841,48 @@
     return r;
   }
 
+  // --- הקלטת נסיעות (רק אם הופעלה, ורק בטלפון): כל דגימה וההחלטה שהתקבלה, כדי לשחזר נסיעה אמיתית ולשפר ---
+  var APP_V = 'v20', REC_KEY = 'rec1', REC_MAX = 15000, rec = null, recOn = false, recDirty = 0;
+  try { recOn = localStorage.getItem('recOn') === '1'; } catch (e) {}
+  function recLoad() {
+    if (!rec) { try { rec = JSON.parse(localStorage.getItem(REC_KEY) || '[]'); } catch (e) { rec = []; } }
+    return rec;
+  }
+  function recSave(force) {
+    if (!rec || (!force && ++recDirty < 10)) return;
+    recDirty = 0;
+    for (var tries = 0; tries < 3; tries++) {
+      try { localStorage.setItem(REC_KEY, JSON.stringify(rec)); return; }
+      catch (e) { rec.splice(0, Math.ceil(rec.length / 4)); }   // אין מקום: מוותרים על הישנות
+    }
+  }
+  function recAdd(x) {
+    if (!recOn) return;
+    recLoad().push(x);
+    if (rec.length > REC_MAX) rec.splice(0, rec.length - REC_MAX);
+    recSave(false);
+  }
+  function recUI() {
+    document.getElementById('recdot').hidden = !recOn;
+    document.getElementById('rec-on').checked = recOn;
+    var n = recLoad().filter(function (x) { return !x.e; }).length;
+    document.getElementById('rec-send').textContent = 'שלח הקלטה (' + n + ')';
+  }
+  function recExport() {
+    recSave(true);
+    var data = JSON.stringify({ app: APP_V, ua: navigator.userAgent, exported: Date.now(), log: recLoad() });
+    var d = new Date(), name = 'my-station-' + ymd(d) + '-' + d.getHours() + d.getMinutes() + '.json';
+    var blob = new Blob([data], { type: 'application/json' });
+    try {
+      var f = new File([blob], name, { type: 'application/json' });
+      if (navigator.canShare && navigator.canShare({ files: [f] })) { navigator.share({ files: [f] }).catch(function () {}); return; }
+    } catch (e) {}
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  }
+
   // --- לא חוזרים אחורה: כשהכיוון ידוע, דגימה שמחזירה אותנו לתחנה שעזבנו, לקטע הקודם או אל מחוץ למסילה
   // היא רעש. משאירים את התצוגה הקודמת (עד 45 שניות, למקרה שהכיוון עצמו שגוי)
   var lastGood = null, holdSince = null, HOLD_MAX_MS = 45000;
@@ -895,6 +953,14 @@
     render();
     flog.unshift(clock(now) + '  ±' + acc + ' m  ' + (gps == null ? '-' : Math.round(gps * 3.6) + 'km/h') + '  ' + tag + '  → ' + last.r.name);
     flog = flog.slice(0, 10);
+    if (recOn) {
+      var id0 = identState && identState.best;
+      recAdd({ t: now, la: +lat.toFixed(6), lo: +lon.toFixed(6), a: acc, v: gps == null ? null : +gps.toFixed(1),
+               h: pos.coords.heading == null || isNaN(pos.coords.heading) ? null : Math.round(pos.coords.heading),
+               g: tag, k: last.r.kicker || '', n: last.r.name, ap: last.r.approx ? 1 : 0,
+               tn: last.r.train ? last.r.train.num : null, tb: id0 ? id0.trip.num + ':' + id0.p.toFixed(2) : null,
+               rt: RT.res ? Math.round(RT.res.delay * 10) / 10 : null });
+    }
     var near = stationsByDistance(lat, lon).slice(0, 3).map(function (s) { return s.n + '  ' + Math.round(s.d) + ' m'; });
     debug('lat ' + lat.toFixed(5) + '\nlon ' + lon.toFixed(5) + '\naccuracy ' + acc + ' m' +
           '\nfix #' + fixes + ' at ' + clock(now) + ', gps time ' + clock(pos.timestamp) + ', speed ' +
@@ -934,6 +1000,7 @@
     }
     if (FAKE) { onPos({ coords: { latitude: FAKE[0], longitude: FAKE[1], accuracy: 5 }, timestamp: Date.now() }); return; }
     btn.classList.add('busy');
+    recAdd({ t: Date.now(), e: 'start', v: APP_V });
     // חזרה מהרקע אחרי זמן: התוצאה והכיוון הישנים כבר לא נכונים, לא מציגים אותם כאילו הם עדכניים
     if (last && Date.now() - last.at > RESUME_STALE_MS) { last = null; est = null; OBS = []; stickyTrip = null; lastGood = null; holdSince = null; leftSt = null; awayCnt = 0; }
     if (!last) show({ kicker: '', name: 'מאתר…', q: true, note: '' });
@@ -948,7 +1015,9 @@
   function resume() { if (!document.hidden && watchId === null) start(); }
 
   btn.addEventListener('click', start);
-  document.addEventListener('visibilitychange', function () { document.hidden ? stop() : start(); });
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) { recAdd({ t: Date.now(), e: 'stop' }); recSave(true); stop(); } else start();
+  });
   window.addEventListener('pageshow', resume);
   window.addEventListener('focus', resume);
   setInterval(function () {
@@ -966,7 +1035,26 @@
   }, 2000);
   // לחיצה על שורת המקור מציגה/מסתירה את לוח האבחון (גם באפליקציה שהותקנה במסך הבית)
   var sheet = document.getElementById('sheet');
-  document.getElementById('info').addEventListener('click', function () { sheet.hidden = false; });
+  document.getElementById('rec-on').addEventListener('change', function (e) {
+    recOn = e.target.checked;
+    try { localStorage.setItem('recOn', recOn ? '1' : '0'); } catch (x) {}
+    if (recOn) recAdd({ t: Date.now(), e: 'rec-on', v: APP_V, ua: navigator.userAgent });
+    recSave(true); recUI();
+  });
+  document.getElementById('rec-send').addEventListener('click', recExport);
+  document.getElementById('rec-clear').addEventListener('click', function () {
+    if (!confirm('למחוק את כל ההקלטה?')) return;
+    rec = []; recSave(true); recUI();
+  });
+  var recdot = document.getElementById('recdot');
+  recdot.addEventListener('click', function () {   // סימון רגע שבו משהו לא נכון
+    recAdd({ t: Date.now(), e: 'mark', k: last ? last.r.kicker : '', n: last ? last.r.name : '' });
+    recSave(true);
+    recdot.textContent = '✓ סומן'; recdot.classList.add('flash');
+    setTimeout(function () { recdot.textContent = '● REC'; recdot.classList.remove('flash'); }, 1500);
+  });
+  recUI();
+  document.getElementById('info').addEventListener('click', function () { recUI(); sheet.hidden = false; });
   sheet.addEventListener('click', function (e) { if (e.target === sheet || e.target.id === 'sheet-close') sheet.hidden = true; });
   document.getElementById('credit').addEventListener('click', function () {
     DEBUG = !DEBUG;
