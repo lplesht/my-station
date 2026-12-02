@@ -1,4 +1,4 @@
-const CACHE = 'rail-station-v16';
+const CACHE = 'rail-station-v17';
 const FILES = ['./', './index.html', './stations.js', './tracks.js', './timetable.js', './manifest.webmanifest', './icon-180.png', './icon-512.png'];
 
 self.addEventListener('install', (e) => {
@@ -17,7 +17,8 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
-  const net = fetch(req).then((res) => {
+  // no-cache: בודקים מול השרת ולא מקבלים עותק ישן מהמטמון של הדפדפן, כך שעדכונים מגיעים מהר
+  const net = fetch(req.url, { cache: 'no-cache' }).then((res) => {
     // תגובה שעברה הפניה (redirect) לא תקינה לניווט ב-Safari, לכן לא שומרים אותה
     if (res && res.ok && !res.redirected) {
       const copy = res.clone();

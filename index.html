@@ -592,8 +592,12 @@
     var today = new Date(now), key = ymd(today);
     if (TT && TT.key === key) return TT;
     var mid = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime(), trips = [], cache = {};
+    var feedEnd = 0;
+    TIMETABLE.forEach(function (sv) { if (sv.u > feedEnd) feedEnd = sv.u; });
     [0, 1].forEach(function (back) {   // היום, ואתמול (נסיעות שממשיכות אחרי חצות)
       var day = new Date(mid - back * 86400000 + 43200000), k = ymd(day), wd = day.getDay();
+      // הלוח פג (לא עודכן): משתמשים באותו יום בשבוע מהשבוע האחרון שבלוח. בדרך כלל הלוח חוזר על עצמו
+      while (k > feedEnd) { day = new Date(day.getTime() - 7 * 86400000); k = ymd(day); }
       TIMETABLE.forEach(function (sv) {
         var on = sv.f <= k && k <= sv.u && sv.d.charAt(wd) === '1';
         if (sv.add && sv.add.indexOf(k) >= 0) on = true;
