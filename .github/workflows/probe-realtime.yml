@@ -1,7 +1,6 @@
 name: Probe real-time sources
 
-# One-off, manual: checks whether public real-time sources carry Israel Railways data,
-# and whether a browser page could call them directly (CORS). Nothing is committed.
+# One-off, manual: checks which Open Bus Stride queries return live Israel Railways data fast enough. Nothing is committed.
 on:
   workflow_dispatch:
 
@@ -12,19 +11,8 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - name: Probe
-        run: |
-          B=https://open-bus-stride-api.hasadna.org.il
-          FROM=$(date -u -d '-20 min' +%Y-%m-%dT%H:%M:%SZ)
-          probe() {
-            echo "=== $1"
-            curl -sS -m 40 -D h.txt -o b.txt -H 'Origin: https://lplesht.github.io' "$1" || echo "curl failed"
-            head -1 h.txt; grep -i '^access-control' h.txt || echo "(no CORS headers)"
-            head -c 1500 b.txt; echo; echo
-          }
-          probe "$B/siri_snapshots/list?order_by=id%20desc&limit=3"
-          probe "$B/siri_rides/list?siri_route_ids=9080&order_by=id%20desc&limit=3"
-          probe "$B/siri_rides/list?siri_route_ids=9081,9082,9083,9084&order_by=id%20desc&limit=3"
-          probe "$B/siri_ride_stops/list?siri_ride__siri_route_ids=9080&order_by=id%20desc&limit=3"
-          echo "=== MOT SIRI endpoint (needs a user code; only checking reachability)"
-          curl -sS -m 20 -o /dev/null -w '%{http_code}\n' http://moran.mot.gov.il:110/Channels/HTTPChannel/SmQuery/2.8/json || true
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node tools/probe_realtime.js
