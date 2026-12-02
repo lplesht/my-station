@@ -1,0 +1,22 @@
+name: Explore rail timetable
+
+# One-off, manual: prints facts about the rail timetable in the official GTFS feed (nothing is committed).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  explore:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Explore
+        run: python3 tools/explore_timetable.py | tee report.txt
+      - name: Report
+        run: |
+          { echo '```'; cat report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
