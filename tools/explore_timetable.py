@@ -74,45 +74,42 @@ def main():
     for tid in list(st)[:1]:
         print("  one trip:", trips[tid].get("trip_short_name"), [(s[1], s[2]) for s in sorted(st[tid])][:6], "...")
 
-    # pick the busiest weekday service pattern (Sunday..Thursday)
-    def weekday_score(sid):
-        c = cal.get(sid)
-        return used[sid] if c and all(c.get(d) == "1" for d in ("sunday", "monday", "tuesday", "wednesday", "thursday")) else -1
-    best = max(used, key=weekday_score)
-    day_trips = [tid for tid, t in trips.items() if t["service_id"] == best]
-    print(f"\nbusiest Sun-Thu service {best}: {len(day_trips)} trips")
+    # trips running on a typical Monday = union of every service whose calendar includes Monday
+    active = {sid for sid, c in cal.items() if c.get("monday") == "1" and sid in used}
+    day_trips = [tid for tid, t in trips.items() if t["service_id"] in active]
+    print(f"\nMonday: {len(active)} services, {len(day_trips)} trips")
     pat = collections.Counter()
     seqs = {}
     for tid in day_trips:
         s = sorted(st[tid])
         seqs[tid] = [(stops[x[1]]["stop_name"], secs(x[3] or x[2])) for x in s]
         pat[(seqs[tid][0][0], seqs[tid][-1][0])] += 1
-    print("origin->terminus pairs on that day:", len(pat))
-    for (a, b), n in pat.most_common(8):
+    print("origin->terminus pairs that day:", len(pat))
+    for (a, b), n in pat.most_common(10):
         print(f"  {a} -> {b}: {n}")
+    print("stops per trip: min/median/max =", min(len(v) for v in seqs.values()), statistics.median(len(v) for v in seqs.values()), max(len(v) for v in seqs.values()))
 
-    # ambiguity: for each (station, minute-of-day) how many trains are at/around the station within +-4 min?
     by_station = collections.defaultdict(list)
     for tid, seq in seqs.items():
         for i, (name, t) in enumerate(seq):
             nxt = seq[i + 1][0] if i + 1 < len(seq) else None
             by_station[name].append((t, nxt, tid))
-    counts = []
-    for name, lst in by_station.items():
-        for minute in range(6 * 60, 23 * 60, 5):
-            c = [x for x in lst if abs(x[0] - minute * 60) <= 4 * 60]
-            groups = collections.Counter(x[1] for x in c)   # next stop = direction/branch
-            counts.append(max(groups.values()) if groups else 0)
-    nz = [c for c in counts if c]
-    print(f"\nat a station within +-4 min, trains heading to the SAME next stop: median {statistics.median(nz)}, "
-          f"share with exactly 1 = {sum(1 for c in nz if c == 1) / len(nz):.0%}, share <=2 = {sum(1 for c in nz if c <= 2) / len(nz):.0%}")
-
-    ash = [n for n in by_station if "אשקלון" in n]
-    if ash:
-        print("\ntrains at", ash[0], "between 07:00 and 09:00 (time, next stop, trip short name):")
-        for t, nxt, tid in sorted(by_station[ash[0]]):
-            if 7 * 3600 <= t <= 9 * 3600:
-                print(f"  {t // 3600:02d}:{t % 3600 // 60:02d} -> {nxt}  #{trips[tid].get('trip_short_name')}")
+    for tol in (2, 4, 8):
+        counts = []
+        for name, lst in by_station.items():
+            for minute in range(6 * 60, 23 * 60, 5):
+                c = [x for x in lst if abs(x[0] - minute * 60) <= tol * 60]
+                groups = collections.Counter(x[1] for x in c)
+                counts.extend(groups.values())
+        print(f"\ntrains at a station within +-{tol} min heading to the same next stop: median {statistics.median(counts)}, "
+              f"exactly 1: {sum(1 for c in counts if c == 1) / len(counts):.0%}, <=2: {sum(1 for c in counts if c <= 2) / len(counts):.0%}")
+    for key in ("אשקלון", "יבנה מערב", "לוד"):
+        nm = [n for n in by_station if key in n]
+        if nm:
+            print(f"\ntrains at {nm[0]} 07:00-09:00 (time, next stop, trip_headsign):")
+            for t, nxt, tid in sorted(by_station[nm[0]]):
+                if 7 * 3600 <= t <= 9 * 3600:
+                    print(f"  {t // 3600:02d}:{t % 3600 // 60:02d} -> {nxt}  [{trips[tid].get('trip_headsign')}]")
 
     # compact offline size: per service day, trips as [short_name, [[stationIdx, minutes],...]]
     names = sorted({stops[x[1]]["stop_name"] for v in st.values() for x in v})
