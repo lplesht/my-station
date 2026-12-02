@@ -42,6 +42,8 @@ def main():
     print("rail trips:", len(trips), "trips.txt columns:", cols)
     for t in list(trips.values())[:6]:
         print("  trip sample:", {k: t[k] for k in t if k in ("trip_id", "trip_short_name", "direction_id", "service_id", "trip_headsign")})
+    heads = collections.Counter(t.get("trip_headsign", "") for t in trips.values())
+    print("distinct trip_headsign:", len(heads), "most common:", heads.most_common(6))
     shorts = {t.get("trip_short_name", "") for t in trips.values()}
     print("distinct trip_short_name:", len(shorts), "e.g.", sorted(shorts)[:8])
 
@@ -107,7 +109,7 @@ def main():
         nm = [n for n in by_station if key in n]
         if nm:
             print(f"\ntrains at {nm[0]} 07:00-09:00 (time, next stop, trip_headsign):")
-            for t, nxt, tid in sorted(by_station[nm[0]]):
+            for t, nxt, tid in sorted(by_station[nm[0]], key=lambda x: x[0]):
                 if 7 * 3600 <= t <= 9 * 3600:
                     print(f"  {t // 3600:02d}:{t % 3600 // 60:02d} -> {nxt}  [{trips[tid].get('trip_headsign')}]")
 
