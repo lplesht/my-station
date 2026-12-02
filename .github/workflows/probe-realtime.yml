@@ -1,0 +1,32 @@
+name: Probe real-time sources
+
+# One-off, manual: checks whether public real-time sources carry Israel Railways data,
+# and whether a browser page could call them directly (CORS). Nothing is committed.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Probe
+        run: |
+          B=https://open-bus-stride-api.hasadna.org.il
+          FROM=$(date -u -d '-20 min' +%Y-%m-%dT%H:%M:%SZ)
+          probe() {
+            echo "=== $1"
+            curl -sS -m 40 -D h.txt -o b.txt -H 'Origin: https://lplesht.github.io' "$1" || echo "curl failed"
+            head -1 h.txt; grep -i '^access-control' h.txt || echo "(no CORS headers)"
+            head -c 1500 b.txt; echo; echo
+          }
+          probe "$B/gtfs_agencies/list?limit=50"
+          probe "$B/gtfs_routes/list?operator_refs=2&limit=5"
+          probe "$B/siri_routes/list?operator_refs=2&limit=5"
+          probe "$B/siri_rides/list?siri_route__operator_refs=2&scheduled_start_time_from=$FROM&limit=5"
+          probe "$B/siri_vehicle_locations/list?siri_routes__operator_ref=2&recorded_at_time_from=$FROM&limit=5"
+          probe "$B/siri_vehicle_locations/list?recorded_at_time_from=$FROM&limit=2"
+          echo "=== MOT SIRI endpoint (needs a user code; only checking reachability)"
+          curl -sS -m 20 -o /dev/null -w '%{http_code}\n' http://moran.mot.gov.il:110/Channels/HTTPChannel/SmQuery/2.8/json || true
