@@ -260,8 +260,10 @@
       var age = now - hist[i].at;
       if (age < DIR_MIN_AGE_MS) continue;
       var ds = c.s - hist[i].s;
-      if (Math.abs(ds) >= thr) {
-        var to = ds > 0 ? c.tr.b : c.tr.a;
+      var to = ds > 0 ? c.tr.b : c.tr.a;
+      // רכבת לא מתהפכת באמצע הדרך: כדי להפוך כיוון שכבר ידוע צריך ראיה חזקה יותר מרעש של כמה דגימות
+      var need = dirMemo && dirMemo.toward !== to ? Math.max(150, 3 * acc) : thr;
+      if (Math.abs(ds) >= need) {
         dirMemo = { toward: to, from: to === c.tr.b ? c.tr.a : c.tr.b, at: now, speed: Math.abs(ds) / (age / 1000) };
         break;
       }
@@ -823,6 +825,24 @@
     return r;
   }
 
+  // --- לא חוזרים אחורה: כשהכיוון ידוע, דגימה שמחזירה אותנו לתחנה שעזבנו, לקטע הקודם או אל מחוץ למסילה
+  // היא רעש. משאירים את התצוגה הקודמת (עד 45 שניות, למקרה שהכיוון עצמו שגוי)
+  var lastGood = null, holdSince = null, HOLD_MAX_MS = 45000;
+  var leftSt = null, awayCnt = 0;   // התחנה שממנה יצאנו בוודאות: דגימה שהתקבלה כבר רחוקה ממנה מעבר לרדיוס התחנה
+  function holdBack(k, acc, now) {
+    if (!dirMemo || !lastGood || !last || last.dr || now - lastGood.at > 60000) return false;
+    if (holdSince !== null && now - holdSince > HOLD_MAX_MS) return false;
+    if (k.kind === 'off') return true;
+    if (k.kind === 'station') return k.a.i === dirMemo.from && leftSt === k.a.i && curStation !== k.a.i;
+    if (leftSt === null || leftSt !== dirMemo.from) return false;
+    if (k.kind !== 'track') return false;
+    var tr = k.c.tr;
+    // על אותו קטע רעש אחורה לא משנה את התחנה המוצגת, והכיוון מוגן ב-updateDir
+    if (tr.id === curTrack) return false;
+    // קטע אחר שמוביל רק בחזרה למקום שממנו באנו
+    return (tr.a === dirMemo.from || tr.b === dirMemo.from) && tr.a !== dirMemo.toward && tr.b !== dirMemo.toward;
+  }
+
   function onPos(pos) {
     btn.classList.remove('busy');
     var now = Date.now(), acc = Math.round(pos.coords.accuracy);
@@ -848,6 +868,12 @@
       }
     } else {
       k = classify(lat, lon, acc, curTrack, curStation);
+      if (holdBack(k, acc, now)) {
+        if (holdSince === null) holdSince = now;
+        last = { r: last.r, acc: acc, at: now };
+        tag = 'hold(back ' + k.kind + ')';
+      } else {
+      holdSince = null;
       curStation = k.kind === 'station' ? k.a.i : null;
       dir = k.kind === 'track' ? updateDir(k.c, acc, now) : null;
       if (dir) { dir.alts = alternatives(k, dir); fSetDir(k.c.tr.id, dir.toward); }
@@ -858,6 +884,13 @@
       else est = null;
       last = { r: obs ? applyTrain(display(k, dir), obs, now) : display(k, dir), acc: acc, at: now };
       tag = k.kind + (dir ? '+dir' : '');
+      lastGood = k.kind === 'off' ? null : { at: now };   // דגימה אחרונה שהתקבלה
+      // יצאנו מתחנה רק אחרי שלוש דגימות ברצף רחוקות ממנה, לא בגלל דגימה חריגה אחת
+      var away = k.kind === 'track' && dirMemo && dirMemo.from !== undefined &&
+          dist(lat, lon, STATIONS[dirMemo.from][1], STATIONS[dirMemo.from][2]) > Math.max(NEAR_M + 150, 2 * acc);
+      awayCnt = away ? awayCnt + 1 : 0;
+      if (awayCnt >= 3) leftSt = dirMemo.from;
+      }
     }
     render();
     flog.unshift(clock(now) + '  ±' + acc + ' m  ' + (gps == null ? '-' : Math.round(gps * 3.6) + 'km/h') + '  ' + tag + '  → ' + last.r.name);
@@ -902,7 +935,7 @@
     if (FAKE) { onPos({ coords: { latitude: FAKE[0], longitude: FAKE[1], accuracy: 5 }, timestamp: Date.now() }); return; }
     btn.classList.add('busy');
     // חזרה מהרקע אחרי זמן: התוצאה והכיוון הישנים כבר לא נכונים, לא מציגים אותם כאילו הם עדכניים
-    if (last && Date.now() - last.at > RESUME_STALE_MS) { last = null; est = null; OBS = []; stickyTrip = null; }
+    if (last && Date.now() - last.at > RESUME_STALE_MS) { last = null; est = null; OBS = []; stickyTrip = null; lastGood = null; holdSince = null; leftSt = null; awayCnt = 0; }
     if (!last) show({ kicker: '', name: 'מאתר…', q: true, note: '' });
     gotWatchFix = false;
     watchId = navigator.geolocation.watchPosition(function (pos) { gotWatchFix = true; onPos(pos); }, onErr,
