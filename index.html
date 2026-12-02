@@ -87,9 +87,10 @@
     <p>האפליקציה מציגה באיזו תחנת רכבת של רכבת ישראל אתה נמצא, או מה התחנה הבאה, לפי מיקום ה-GPS של הטלפון. החישוב נעשה במכשיר, עובד גם בלי אינטרנט, והמיקום שלך לא נשלח לשום מקום.</p>
     <p>המד בצד מראה את איכות קליטת ה-GPS: ככל שיש יותר פסים, כך המיקום מדויק יותר.</p>
     <p>כשיש מספיק מידע, האפליקציה משווה את המסלול והשעה ללוח הזמנים הרשמי ומנחשת איזו רכבת זו ("כנראה רכבת …"). זה ניחוש, והוא עלול להיות שגוי כשיש עיכובים או שינויים בלוח.</p>
+    <p>כשיש אינטרנט ורכבת זוהתה, מוצג גם העיכוב שלה לפי הדיווח האחרון של הרכבת למשרד התחבורה. הנתון מגיע באיחור של כעשר דקות, ולכן מצוין כמה הוא ישן. לשם כך נשלח רק מספר הרכבת, לא המיקום שלך.</p>
     <p class="warn">הבהרה: המידע הוא הערכה בלבד ותלוי בקליטת ה-GPS. בתוך קרון, במנהרות ובמבנים המיקום עלול להיות חלש או שגוי. "משוער" פירושו ניחוש ולא מיקום מדויק. אין להסתמך על האפליקציה לצורך לוחות זמנים או החלטות בטיחות.</p>
     <small>באייפון: הגדרות › פרטיות ואבטחה › שירותי מיקום › Safari Websites › Precise Location צריך להיות דלוק.<br>
-    תחנות: משרד התחבורה · מסילות: © תורמי OpenStreetMap</small>
+    תחנות: משרד התחבורה · מסילות: © תורמי OpenStreetMap · עיכובים: Open Bus Stride, הסדנה לידע ציבורי</small>
     <button type="button" id="sheet-close">סגור</button>
   </div>
 </div>
@@ -696,9 +697,57 @@
     return null;
   }
 
+  // --- עיכוב בזמן אמת (רק כשיש אינטרנט): המיקום האחרון שדווח לרכבת שזוהתה, מול לוח הזמנים ---
+  // מקור: Open Bus Stride של הסדנה לידע ציבורי (נתוני SIRI של משרד התחבורה). הנתון מגיע באיחור של כ-10 דקות.
+  // נשלח רק מספר הרכבת, לא המיקום שלך. בלי רשת או בלי תשובה: ממשיכים בלי, כרגיל.
+  var RT_URL = 'https://open-bus-stride-api.hasadna.org.il/siri_vehicle_locations/list';
+  var RT_EVERY_MS = 60000, RT_MAX_AGE_MS = 30 * 60000;
+  var RT = { num: null, at: 0, busy: false, res: null };
+
+  function iso(ms) { return new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z'); }
+
+  // העיכוב (דקות) של הנסיעה כשהייתה בנקודה lat/lon בזמן rec, לפי לוח הזמנים; null אם הנקודה לא על המסלול שלה
+  function liveDelay(trip, lat, lon, rec) {
+    if (!TT) return null;
+    var tMin = (rec - TT.mid) / 60000, best = null;
+    snapAll(lat, lon).forEach(function (c) {
+      if (c.d > 300 || !trip.byTr[c.tr.id]) return;
+      var sc = schedAt(trip, { tr: c.tr.id, s: c.s }, tMin);
+      // דיווח מתחנת המוצא לפני היציאה לא מעיד על עיכוב
+      if (sc && sc.t - trip.stops[0].d >= 1 && (!best || c.d < best.d)) best = { d: c.d, D: tMin - sc.t };
+    });
+    return best && best.D > -5 && best.D < 180 ? best.D : null;
+  }
+
+  function liveFetch(trip, now) {
+    if (RT.busy || typeof fetch !== 'function' || navigator.onLine === false) return;
+    if (RT.num === trip.num && now - RT.at < RT_EVERY_MS) return;
+    if (RT.num !== trip.num) RT.res = null;
+    RT.num = trip.num; RT.at = now; RT.busy = true;
+    var ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var timer = setTimeout(function () { if (ctl) ctl.abort(); }, 20000);
+    var url = RT_URL + '?siri_ride__vehicle_ref=' + encodeURIComponent(trip.num) + '&siri_routes__operator_ref=2' +
+      '&recorded_at_time_from=' + iso(now - RT_MAX_AGE_MS) + '&recorded_at_time_to=' + iso(now + 60000) +
+      '&order_by=recorded_at_time%20desc&limit=1';
+    fetch(url, ctl ? { signal: ctl.signal } : {}).then(function (res) { return res.ok ? res.json() : null; }).then(function (a) {
+      var v = a && a[0], rec = v && Date.parse(v.recorded_at_time);
+      if (!v || !rec || RT.num !== trip.num) return;
+      var D = liveDelay(trip, v.lat, v.lon, rec);
+      if (D != null) RT.res = { num: trip.num, delay: D, rec: rec };
+    }).catch(function () {}).then(function () { clearTimeout(timer); RT.busy = false; });
+  }
+
+  function liveText(num, now) {   // "מאחרת כ-4 דק׳ · נתון מלפני 11 דק׳", או '' אם אין נתון עדכני
+    var x = RT.res;
+    if (!x || x.num !== num || now - x.rec > RT_MAX_AGE_MS) return '';
+    var D = Math.round(x.delay), age = Math.max(1, Math.round((now - x.rec) / 60000));
+    return (D <= 1 ? 'בזמן' : 'מאחרת כ-' + D + ' דק׳') + ' · נתון מלפני ' + age + ' דק׳';
+  }
+
   function applyTrain(r, o, now) {   // מעדכן את התצוגה לפי הנסיעה שזוהתה, אם יש
     var trip = confidentTrip(now);
     if (!trip) return r;
+    liveFetch(trip, now);
     if (o.st !== undefined) {   // בתחנה: רק שם הרכבת
       if (trip.stTime[o.st] !== undefined) r.train = { num: trip.num, dest: STATIONS[trip.stops[trip.stops.length - 1].i][0] };
       return r;
@@ -719,7 +768,7 @@
     });
     return out;
   }
-  window.__tt = { explain: explain, timetable: timetable, identify: identify, obs: function () { return OBS; }, reset: function () { OBS = []; TT = null; stickyTrip = null; identState = null; identAt = 0; } };
+  window.__tt = { live: function () { return RT; }, liveDelay: liveDelay, explain: explain, timetable: timetable, identify: identify, obs: function () { return OBS; }, reset: function () { OBS = []; TT = null; stickyTrip = null; identState = null; identAt = 0; } };
 
   // ההערה מתחת לשם: מרחק/זמן לתחנה, דיוק ה-GPS ושעת העדכון; ואם המיקום לא מתעדכן, אזהרה
   function noteText() {
@@ -727,7 +776,11 @@
     var r = last.r, line1 = '';
     if (r.approx) line1 = 'משוער';
     else if (r.far) line1 = fmtDist(r.d) + ' ממך';
-    if (r.train) line1 = 'כנראה רכבת ' + r.train.num + ' ל' + r.train.dest + (r.approx ? ' · משוער' : '');
+    if (r.train) {
+      line1 = 'כנראה רכבת ' + r.train.num + ' ל' + r.train.dest + (r.approx ? ' · משוער' : '');
+      var lt = liveText(r.train.num, Date.now());
+      if (lt) line1 += '\n' + lt;
+    }
     var q = last.acc > GOOD_ACC_M ? 'GPS חלש, ±' + fmtDist(last.acc) : 'דיוק GPS ±' + last.acc + ' מ׳';
     return (line1 ? line1 + '\n' : '') + q + ' · ' + clock(last.at);
   }
@@ -817,6 +870,7 @@
             ') off ' + Math.round(k.c.d) + ' m, at ' + Math.round(k.c.s) + '/' + Math.round(k.c.tr.len) + ' m' : '') : '\n' + tag) +
           (dir ? '\ndirection: toward ' + STATIONS[dir.toward][0] : '') +
           (identState ? '\n' + identState.top.map(function (x) { return 'train ' + x.trip.num + ' p=' + x.p.toFixed(2) + ' delay ' + x.D.toFixed(1) + 'm'; }).join('\n') : '') +
+          (RT.res ? '\nlive: train ' + RT.res.num + ' delay ' + RT.res.delay.toFixed(1) + 'm, data from ' + clock(RT.res.rec) : RT.num ? '\nlive: asked for train ' + RT.num + (RT.busy ? '…' : ', no data') : '') +
           (FAKE ? '\n(simulated via ?lat&lon)' : '') + '\n' + near.join('\n'));
   }
 
