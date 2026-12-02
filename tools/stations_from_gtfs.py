@@ -144,6 +144,92 @@ def rail_stations(zip_path):
     return out, shapes, pairs, feed_date
 
 
+# --- timetable ---------------------------------------------------------------
+
+def mins(t):
+    h, m, sec = (int(x) for x in t.split(":"))
+    return round((h * 3600 + m * 60 + sec) / 60)
+
+
+def rail_timetable(zip_path, stations):
+    """Every rail trip as [train number, [[station index, minutes] or [station index, arrival, departure], ...]],
+    grouped by service (the weekdays and date range it runs on). Station indexes match STATIONS."""
+    idx = {s[0]: i for i, s in enumerate(stations)}
+    with zipfile.ZipFile(zip_path) as zf:
+        names = set(zf.namelist())
+        rail_agencies = {a["agency_id"] for a in rows(zf, "agency.txt")
+                         if a.get("agency_name", "").strip().lower() in RAIL_AGENCY_NAMES}
+        routes = {r["route_id"] for r in rows(zf, "routes.txt")
+                  if r.get("route_type", "").strip() == "2" or r.get("agency_id") in rail_agencies}
+        trips = {t["trip_id"]: (t["service_id"], (t.get("trip_headsign") or "").strip())
+                 for t in rows(zf, "trips.txt") if t["route_id"] in routes}
+        stops = {s["stop_id"]: s for s in rows(zf, "stops.txt")}
+        seqs = {}
+        for st in rows(zf, "stop_times.txt"):  # large file: streamed
+            if st["trip_id"] in trips:
+                seqs.setdefault(st["trip_id"], []).append(
+                    (int(float(st["stop_sequence"])), st["stop_id"], st["arrival_time"] or st["departure_time"],
+                     st["departure_time"] or st["arrival_time"]))
+        cal = {c["service_id"]: c for c in rows(zf, "calendar.txt")} if "calendar.txt" in names else {}
+        added, removed = {}, {}
+        if "calendar_dates.txt" in names:
+            for r in rows(zf, "calendar_dates.txt"):
+                (added if r["exception_type"] == "1" else removed).setdefault(r["service_id"], []).append(int(r["date"]))
+
+    def station_of(stop_id):
+        s = stops.get(stop_id)
+        if not s:
+            return None
+        parent = s.get("parent_station") or ""
+        if parent in stops:
+            s = stops[parent]
+        return idx.get(clean_name(s["stop_name"]))
+
+    services, skipped = {}, 0
+    for tid, (sid, number) in trips.items():
+        seq = []
+        for _, stop_id, arr, dep in sorted(seqs.get(tid, [])):
+            i = station_of(stop_id)
+            if i is None:
+                continue
+            a, d = mins(arr), mins(dep)
+            if seq and seq[-1][0] == i:
+                seq[-1][2] = d
+            else:
+                seq.append([i, a, d])
+        if len(seq) < 2 or not number:
+            skipped += 1
+            continue
+        stops_out = [[i, a] if a == d else [i, a, d] for i, a, d in seq]
+        sv = services.setdefault(sid, {"trips": []})
+        sv["trips"].append([number, stops_out])
+    out = []
+    for sid, sv in sorted(services.items()):
+        c = cal.get(sid, {})
+        days = "".join(c.get(d, "0") for d in ("sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"))
+        entry = {"d": days, "f": int(c.get("start_date") or 0), "u": int(c.get("end_date") or 0),
+                 "t": sorted(sv["trips"], key=lambda t: t[1][0][1])}
+        if sid in added:
+            entry["add"] = sorted(added[sid])
+        if sid in removed:
+            entry["rm"] = sorted(removed[sid])
+        out.append(entry)
+    return out, skipped
+
+
+def write_timetable_js(path, services, feed_date):
+    lines = [
+        "// לוח זמנים של רכבת ישראל (מה-GTFS הרשמי): לכל לוח שירות d=ימי השבוע (א׳..ש׳), f/u=תאריכי תחילה וסיום,",
+        "// t=[מספר רכבת, [[אינדקס תחנה ב-STATIONS, דקות מחצות] או [אינדקס, הגעה, יציאה], ...]]."
+        + (f" גרסה {feed_date}." if feed_date else ""),
+        "// נוצר אוטומטית: python3 tools/stations_from_gtfs.py --download",
+        "const TIMETABLE = [",
+    ]
+    lines += [json.dumps(sv, ensure_ascii=False, separators=(",", ":")) + "," for sv in services]
+    lines.append("];")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 # --- tracks ------------------------------------------------------------------
 
 SIMPLIFY_M = 10      # Douglas-Peucker tolerance for OSM geometry
@@ -552,7 +638,12 @@ def main():
         tracks = [chord_track(a_, b_, new) for a_, b_ in kept]
         source = "קו ישר בין כל שתי תחנות עוקבות בשירות רכבת אמיתי (stop_times ב-GTFS הרשמי); אין נתוני מסילה"
     print(f"Tracks: {len(tracks)} segments, {sum(len(t[0]) for t in tracks)} points")
+    services, skipped = rail_timetable(zip_path, new)
+    n_trips = sum(len(sv["t"]) for sv in services)
+    print(f"Timetable: {len(services)} services, {n_trips} trips ({skipped} skipped: <2 known stations or no train number)")
     if not a.dry_run:
+        write_timetable_js(out.with_name("timetable.js"), services, feed_date)
+        print(f"Wrote timetable to {out.with_name('timetable.js')}")
         write_js(out, new, feed_date)
         print(f"Wrote {len(new)} stations to {out}")
         tracks_out = out.with_name("tracks.js")

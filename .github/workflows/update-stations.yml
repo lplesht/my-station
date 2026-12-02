@@ -1,7 +1,7 @@
 name: Update stations from GTFS
 
 # Run manually from the Actions tab. Downloads the official MOT GTFS feed and OpenStreetMap rail tracks,
-# regenerates stations.js and commits it if anything changed.
+# regenerates stations.js, tracks.js and timetable.js and commits them if anything changed.
 on:
   workflow_dispatch:
 
@@ -23,7 +23,7 @@ jobs:
           { echo '```'; cat report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Commit
         run: |
-          git add stations.js tracks.js
+          git add stations.js tracks.js timetable.js
           git diff --cached --quiet && { echo "No changes"; exit 0; }
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
