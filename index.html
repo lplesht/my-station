@@ -86,6 +86,7 @@
     <h2 id="sheet-h">על האפליקציה</h2>
     <p>האפליקציה מציגה באיזו תחנת רכבת של רכבת ישראל אתה נמצא, או מה התחנה הבאה, לפי מיקום ה-GPS של הטלפון. החישוב נעשה במכשיר, עובד גם בלי אינטרנט, והמיקום שלך לא נשלח לשום מקום.</p>
     <p>המד בצד מראה את איכות קליטת ה-GPS: ככל שיש יותר פסים, כך המיקום מדויק יותר.</p>
+    <p>כשיש מספיק מידע, האפליקציה משווה את המסלול והשעה ללוח הזמנים הרשמי ומנחשת איזו רכבת זו ("כנראה רכבת …"). זה ניחוש, והוא עלול להיות שגוי כשיש עיכובים או שינויים בלוח.</p>
     <p class="warn">הבהרה: המידע הוא הערכה בלבד ותלוי בקליטת ה-GPS. בתוך קרון, במנהרות ובמבנים המיקום עלול להיות חלש או שגוי. "משוער" פירושו ניחוש ולא מיקום מדויק. אין להסתמך על האפליקציה לצורך לוחות זמנים או החלטות בטיחות.</p>
     <small>באייפון: הגדרות › פרטיות ואבטחה › שירותי מיקום › Safari Websites › Precise Location צריך להיות דלוק.<br>
     תחנות: משרד התחבורה · מסילות: © תורמי OpenStreetMap</small>
@@ -96,6 +97,7 @@
 <div id="credit">תחנות: משרד התחבורה · מסילות: © תורמי OpenStreetMap</div>
 <script src="stations.js"></script>
 <script src="tracks.js"></script>
+<script src="timetable.js"></script>
 <script>
 (function () {
   var NEAR_M = 400;           // עד המרחק הזה מתחנה: "תחנה X"
@@ -327,7 +329,8 @@
       node(el, 160, v.at, 'here', '');
       tx = 160;
     } else {
-      var pre = otherEnd(v.a, v.b), post = otherEnd(v.b, v.a);
+      var adjacent = (NB[v.a] || []).indexOf(v.b) >= 0;
+      var pre = adjacent ? otherEnd(v.a, v.b) : null, post = adjacent ? otherEnd(v.b, v.a) : null;
       el.appendChild(svg('line', { x1: X.pre, y1: 40, x2: X.a, y2: 40, 'class': 'rail' + (pre === null ? ' open' : '') }));
       el.appendChild(svg('line', { x1: X.b, y1: 40, x2: X.post, y2: 40, 'class': 'rail' + (post === null ? ' open' : '') }));
       el.appendChild(svg('line', { x1: X.a, y1: 40, x2: X.b, y2: 40, 'class': 'live' }));
@@ -501,7 +504,7 @@
   function filterDisplay(S) {
     if (!S || S.conf < 0.7) return null;
     var near = stationsByDistance(S.lat, S.lon)[0], tr = S.tr, r;
-    if (near.d <= 200) r = display({ kind: 'station', a: near }, null);
+    if (near.d <= 200) r = applyTrain(display({ kind: 'station', a: near }, null), { st: near.i }, Date.now());
     else {
       var dir = null;
       if (S.pFwd >= 0.8 || S.pFwd <= 0.2) {
@@ -510,11 +513,209 @@
       }
       r = display({ kind: 'track', a: near, c: { tr: tr, s: S.s, d: 0 }, cands: [] }, dir);
       if (r.kicker === 'בדרך, בין') r.kicker = 'בערך בין';
+      if (dir) r = applyTrain(r, { tr: tr.id, s: S.s, toward: dir.toward }, Date.now());
     }
     r.approx = true;
     return r;
   }
   window.__ft = { step: fStep, summary: fSummary, reset: function () { F = null; } };
+
+
+  // --- זיהוי רכבת לפי לוח הזמנים הרשמי: איזו נסיעה עוברת כאן עכשיו, בהתחשב בעיכוב סביר ---
+  var TT = null, OBS = [], OBS_MS = 8 * 60000, identState = null;
+  var GRAPH = null;
+
+  function stationGraph() {   // תחנות כצמתים, קטעי המסילה כקשתות
+    var adj = {};
+    NET.forEach(function (t) {
+      (adj[t.a] = adj[t.a] || []).push({ to: t.b, tr: t.id, fwd: true, len: t.len });
+      (adj[t.b] = adj[t.b] || []).push({ to: t.a, tr: t.id, fwd: false, len: t.len });
+    });
+    return adj;
+  }
+
+  function shortestPath(from, to) {   // רשימת קטעים {tr, fwd, len} מתחנה לתחנה (דייקסטרה), או null
+    if (!GRAPH) GRAPH = stationGraph();
+    var dist = {}, prev = {}, done = {}, q = [from];
+    dist[from] = 0;
+    while (q.length) {
+      var bi = 0;
+      for (var i = 1; i < q.length; i++) if (dist[q[i]] < dist[q[bi]]) bi = i;
+      var u = q.splice(bi, 1)[0];
+      if (done[u]) continue;
+      done[u] = true;
+      if (u === to) break;
+      (GRAPH[u] || []).forEach(function (e) {
+        var nd = dist[u] + e.len;
+        if (dist[e.to] === undefined || nd < dist[e.to]) { dist[e.to] = nd; prev[e.to] = { from: u, e: e }; q.push(e.to); }
+      });
+    }
+    if (dist[to] === undefined) return null;
+    var path = [];
+    for (var c = to; c !== from; c = prev[c].from) path.unshift(prev[c].e);
+    return path;
+  }
+
+  function ymd(d) { return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate(); }
+
+  // נסיעה אחת: זמן הגעה לכל נקודה לאורך המסילה (תחנות עצירה וגם תחנות שעוברים בלי לעצור), בדקות מחצות של היום
+  function buildTrip(raw, shift, pathCache) {
+    var st = raw[1].map(function (x) { return { i: x[0], a: x[1] - shift, d: (x.length > 2 ? x[2] : x[1]) - shift }; });
+    var trip = { num: raw[0], stops: st, entries: [], byTr: {}, stTime: {} };
+    st.forEach(function (x) { trip.stTime[x.i] = (x.a + x.d) / 2; });
+    for (var k = 0; k + 1 < st.length; k++) {
+      var key = st[k].i + '>' + st[k + 1].i, path = pathCache[key];
+      if (path === undefined) path = pathCache[key] = shortestPath(st[k].i, st[k + 1].i);
+      if (!path) continue;
+      var total = 0, c0 = 0;
+      path.forEach(function (e) { total += e.len; });
+      path.forEach(function (e) {
+        var t0 = st[k].d + (st[k + 1].a - st[k].d) * c0 / total, t1 = st[k].d + (st[k + 1].a - st[k].d) * (c0 + e.len) / total;
+        var en = { tr: e.tr, fwd: e.fwd, len: e.len, t0: t0, t1: t1, hop: k, c0: c0, tot: total };
+        trip.entries.push(en);
+        (trip.byTr[e.tr] = trip.byTr[e.tr] || []).push(en);
+        c0 += e.len;
+      });
+      // תחנות ביניים שעוברים בלי לעצור
+      var acc = 0;
+      path.forEach(function (e) {
+        acc += e.len;
+        var nodeId = e.fwd ? NET[e.tr].b : NET[e.tr].a;
+        if (nodeId !== st[k + 1].i && trip.stTime[nodeId] === undefined) trip.stTime[nodeId] = st[k].d + (st[k + 1].a - st[k].d) * acc / total;
+      });
+    }
+    return trip;
+  }
+
+  function timetable(now) {
+    if (typeof TIMETABLE === 'undefined' || !NET.length) return null;
+    var today = new Date(now), key = ymd(today);
+    if (TT && TT.key === key) return TT;
+    var mid = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime(), trips = [], cache = {};
+    [0, 1].forEach(function (back) {   // היום, ואתמול (נסיעות שממשיכות אחרי חצות)
+      var day = new Date(mid - back * 86400000 + 43200000), k = ymd(day), wd = day.getDay();
+      TIMETABLE.forEach(function (sv) {
+        var on = sv.f <= k && k <= sv.u && sv.d.charAt(wd) === '1';
+        if (sv.add && sv.add.indexOf(k) >= 0) on = true;
+        if (sv.rm && sv.rm.indexOf(k) >= 0) on = false;
+        if (on) sv.t.forEach(function (raw) { trips.push(buildTrip(raw, back * 1440, cache)); });
+      });
+    });
+    TT = { key: key, mid: mid, trips: trips };
+    return TT;
+  }
+
+  // תצפית אחת: על קטע בנקודה s (ועם כיוון אם ידוע), או בתחנה
+  function noteObs(now, o) {
+    var last = OBS[OBS.length - 1];
+    if (last && now - last.at < 15000) return;
+    o.at = now;
+    OBS.push(o);
+    OBS = OBS.filter(function (x) { return now - x.at <= OBS_MS; });
+  }
+
+  // הצפיפות של עיכוב D בדקות: בדרך כלל קטן, לפעמים גדול
+  function delayLog(D) {
+    var a = Math.exp(-0.5 * Math.pow((D - 1.5) / 3.5, 2)) / (3.5 * 2.5066), b = Math.exp(-0.5 * Math.pow((D - 8) / 12, 2)) / (12 * 2.5066);
+    return Math.log(0.95 * a + 0.05 * b + 1e-9);
+  }
+
+  function schedAt(trip, o, tMin) {   // מתי הנסיעה אמורה להיות בנקודת התצפית (דקות מחצות), ואיזו כניסה
+    if (o.st !== undefined) return trip.stTime[o.st] === undefined ? null : { t: trip.stTime[o.st] };
+    var list = trip.byTr[o.tr];
+    if (!list) return null;
+    var best = null;
+    list.forEach(function (en) {
+      if (o.toward != null && (en.fwd ? NET[o.tr].b : NET[o.tr].a) !== o.toward) return;
+      var f = en.fwd ? o.s / en.len : 1 - o.s / en.len, t = en.t0 + f * (en.t1 - en.t0);
+      if (!best || Math.abs(t - tMin) < Math.abs(best.t - tMin)) best = { t: t, en: en };
+    });
+    return best;
+  }
+
+  // דירוג כל הנסיעות לפי התצפיות האחרונות; מחזיר את המובילה וההסתברות שלה
+  function identify(now) {
+    var T = timetable(now);
+    if (!T || OBS.length < 2 || OBS[OBS.length - 1].at - OBS[0].at < 60000) return null;
+    var scored = [], logs = [];
+    T.trips.forEach(function (trip) {
+      var seg = [], stn = [], miss = 0;
+      OBS.forEach(function (o) {
+        var tMin = (o.at - T.mid) / 60000, sc = schedAt(trip, o, tMin);
+        if (!sc) miss++;
+        else (o.st !== undefined ? stn : seg).push(tMin - sc.t);
+      });
+      // העיכוב נקבע מנקודות על המסילה; תחנות (שבהן הרכבת עומדת זמן מה) רק בודקות התאמה, ומשמשות לבד כשאין כלום אחר
+      var base = seg.length ? seg : stn;
+      if (!base.length) return;
+      var D = 0, v = 0;
+      base.forEach(function (x) { D += x; });
+      D /= base.length;
+      if (seg.length) {
+        seg.forEach(function (x) { v += (x - D) * (x - D); });
+        stn.forEach(function (x) { var e = Math.max(0, Math.abs(x - D) - 2.5); v += e * e; });
+      }
+      var score = delayLog(D) - 0.5 * v / (1.5 * 1.5) - 12 * miss / OBS.length;   // תצפית חריגה אחת בין רבות לא פוסלת נסיעה
+      scored.push({ trip: trip, score: score, D: D });
+      logs.push(score);
+    });
+    if (!scored.length) return null;
+    var mx = Math.max.apply(null, logs), nullScore = Math.log(0.0167 * 0.3), sum = Math.exp(nullScore - mx);
+    scored.forEach(function (x) { x.w = Math.exp(x.score - mx); sum += x.w; x.p = 0; });
+    scored.forEach(function (x) { x.p = x.w / sum; });
+    scored.sort(function (a, b) { return b.p - a.p; });
+    return { best: scored[0], second: scored[1] || null, top: scored.slice(0, 3), scored: scored };
+  }
+
+  // המיקום של הרכבת שזוהתה לאורך נסיעתה: התחנה הקודמת והבאה (בעצירה האמיתית, גם כשמדלגים) והחלק שעברנו
+  function tripPos(trip, o, now) {
+    var tMin = (now - TT.mid) / 60000, sc = schedAt(trip, o, tMin);
+    if (!sc || !sc.en) return null;
+    var en = sc.en, dist = en.c0 + (en.fwd ? o.s : en.len - o.s);
+    return { prev: trip.stops[en.hop].i, next: trip.stops[en.hop + 1].i, f: Math.max(0, Math.min(1, dist / en.tot)),
+             num: trip.num, dest: trip.stops[trip.stops.length - 1].i };
+  }
+
+  // זיהוי מספיק בטוח כדי להציג: ההסתברות גבוהה, ויש הפרדה ברורה מהמקום השני
+  var identAt = 0, stickyTrip = null;
+  function confidentTrip(now) {
+    if (now - identAt >= 4000 || !identAt) { identState = identify(now); identAt = now; }
+    var id = identState;
+    if (!id) { stickyTrip = null; return null; }
+    if (id.best.p >= 0.85) { stickyTrip = id.best.trip; return stickyTrip; }
+    // אחרי שזיהינו, לא מחליפים או מסירים את הנסיעה בגלל תנודה קטנה: רק אם היא כבר לא סבירה
+    if (stickyTrip) {
+      var cur = id.scored.filter(function (x) { return x.trip === stickyTrip; })[0];
+      if (cur && cur.p >= 0.4) return stickyTrip;
+      stickyTrip = null;
+    }
+    return null;
+  }
+
+  function applyTrain(r, o, now) {   // מעדכן את התצוגה לפי הנסיעה שזוהתה, אם יש
+    var trip = confidentTrip(now);
+    if (!trip) return r;
+    if (o.st !== undefined) {   // בתחנה: רק שם הרכבת
+      if (trip.stTime[o.st] !== undefined) r.train = { num: trip.num, dest: STATIONS[trip.stops[trip.stops.length - 1].i][0] };
+      return r;
+    }
+    var tp = tripPos(trip, o, now);
+    if (!tp) return r;
+    r.train = { num: tp.num, dest: STATIONS[tp.dest][0] };
+    if (r.kicker === 'התחנה הבאה') {
+      r.name = STATIONS[tp.next][0];
+      r.view = { a: tp.prev, b: tp.next, f: tp.f, dir: true };
+    }
+    return r;
+  }
+  function explain(num) {   // לבדיקות: הפרש הזמן של כל תצפית מול נסיעה
+    var T = timetable(Date.now()), out = [];
+    T.trips.filter(function (t) { return t.num === num; }).forEach(function (trip) {
+      out.push({ first: trip.stops[0].d, d: OBS.map(function (o) { var tm = (o.at - T.mid) / 60000, sc = schedAt(trip, o, tm); return sc ? [o.st !== undefined ? 'st' + o.st : 'tr' + o.tr, +(tm - sc.t).toFixed(1)] : [o.st !== undefined ? 'st' + o.st : 'tr' + o.tr, null]; }) });
+    });
+    return out;
+  }
+  window.__tt = { explain: explain, timetable: timetable, identify: identify, obs: function () { return OBS; }, reset: function () { OBS = []; TT = null; stickyTrip = null; identState = null; identAt = 0; } };
 
   // ההערה מתחת לשם: מרחק/זמן לתחנה, דיוק ה-GPS ושעת העדכון; ואם המיקום לא מתעדכן, אזהרה
   function noteText() {
@@ -522,6 +723,7 @@
     var r = last.r, line1 = '';
     if (r.approx) line1 = 'משוער';
     else if (r.far) line1 = fmtDist(r.d) + ' ממך';
+    if (r.train) line1 = 'כנראה רכבת ' + r.train.num + ' ל' + r.train.dest + (r.approx ? ' · משוער' : '');
     var q = last.acc > GOOD_ACC_M ? 'GPS חלש, ±' + fmtDist(last.acc) : 'דיוק GPS ±' + last.acc + ' מ׳';
     return (line1 ? line1 + '\n' : '') + q + ' · ' + clock(last.at);
   }
@@ -574,7 +776,8 @@
     if (acc > GOOD_ACC_M) {
       // GPS גרוע: לא סומכים על הנקודה. ממשיכים להעריך לפי הכיוון והמהירות, ורק בלי הערכה מציגים ניחוש מסומן
       if (est && est.station !== undefined && gps != null && gps > 4) est = null;   // נעים: לא בתחנה
-      var fd = filterDisplay(fSummary()), d = fd ? null : drDisplay(now, lat, lon, acc);
+      var S = fSummary(), fd = filterDisplay(S), d = fd ? null : drDisplay(now, lat, lon, acc);
+      if (fd && S.conf >= 0.85 && (S.pFwd >= 0.8 || S.pFwd <= 0.2)) noteObs(now, { tr: S.tr.id, s: S.s, toward: S.pFwd >= 0.8 ? S.tr.b : S.tr.a });
       if (fd) {
         last = { r: fd, acc: acc, at: now, fix: [lat, lon] };
         tag = 'poor→filter';
@@ -591,10 +794,12 @@
       curStation = k.kind === 'station' ? k.a.i : null;
       dir = k.kind === 'track' ? updateDir(k.c, acc, now) : null;
       if (dir) { dir.alts = alternatives(k, dir); fSetDir(k.c.tr.id, dir.toward); }
+      var obs = k.kind === 'station' ? { st: k.a.i } : k.kind === 'track' ? { tr: k.c.tr.id, s: k.c.s, toward: dir ? dir.toward : null } : null;
+      if (obs) noteObs(now, obs);
       if (k.kind === 'track' && dir) est = { tr: k.c.tr, s: k.c.s, toward: dir.toward, v: gps > 2 ? gps : dir.speed || null, t: now };
       else if (k.kind === 'station') est = { station: k.a.i, t: now };
       else est = null;
-      last = { r: display(k, dir), acc: acc, at: now };
+      last = { r: obs ? applyTrain(display(k, dir), obs, now) : display(k, dir), acc: acc, at: now };
       tag = k.kind + (dir ? '+dir' : '');
     }
     render();
@@ -607,6 +812,7 @@
           (k ? '\n' + k.kind + (k.c ? ' track#' + k.c.tr.id + ' (' + STATIONS[k.c.tr.a][0] + ' - ' + STATIONS[k.c.tr.b][0] +
             ') off ' + Math.round(k.c.d) + ' m, at ' + Math.round(k.c.s) + '/' + Math.round(k.c.tr.len) + ' m' : '') : '\n' + tag) +
           (dir ? '\ndirection: toward ' + STATIONS[dir.toward][0] : '') +
+          (identState ? '\n' + identState.top.map(function (x) { return 'train ' + x.trip.num + ' p=' + x.p.toFixed(2) + ' delay ' + x.D.toFixed(1) + 'm'; }).join('\n') : '') +
           (FAKE ? '\n(simulated via ?lat&lon)' : '') + '\n' + near.join('\n'));
   }
 
@@ -638,7 +844,7 @@
     if (FAKE) { onPos({ coords: { latitude: FAKE[0], longitude: FAKE[1], accuracy: 5 }, timestamp: Date.now() }); return; }
     btn.classList.add('busy');
     // חזרה מהרקע אחרי זמן: התוצאה והכיוון הישנים כבר לא נכונים, לא מציגים אותם כאילו הם עדכניים
-    if (last && Date.now() - last.at > RESUME_STALE_MS) { last = null; est = null; }
+    if (last && Date.now() - last.at > RESUME_STALE_MS) { last = null; est = null; OBS = []; stickyTrip = null; }
     if (!last) show({ kicker: '', name: 'מאתר…', q: true, note: '' });
     gotWatchFix = false;
     watchId = navigator.geolocation.watchPosition(function (pos) { gotWatchFix = true; onPos(pos); }, onErr,
