@@ -20,6 +20,8 @@ concurrency:
 
 jobs:
   deploy:
+    # after the update workflow: deploy only if it succeeded
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
