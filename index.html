@@ -669,13 +669,13 @@
 
   function schedAt(trip, o, tMin) {   // מתי הנסיעה אמורה להיות בנקודת התצפית (דקות מחצות), ואיזו כניסה
     if (o.st !== undefined) return trip.stTime[o.st] === undefined ? null : { t: trip.stTime[o.st] };
-    var list = trip.byTr[o.tr];
-    if (!list) return null;
     var best = null;
-    list.forEach(function (en) {
-      if (o.toward != null && (en.fwd ? NET[o.tr].b : NET[o.tr].a) !== o.toward) return;
-      var f = en.fwd ? o.s / en.len : 1 - o.s / en.len, t = en.t0 + f * (en.t1 - en.t0);
-      if (!best || Math.abs(t - tMin) < Math.abs(best.t - tMin)) best = { t: t, en: en };
+    [{ tr: o.tr, s: o.s }].concat(o.alt || []).forEach(function (q) {
+      (trip.byTr[q.tr] || []).forEach(function (en) {
+        if (o.toward != null && (en.fwd ? NET[q.tr].b : NET[q.tr].a) !== o.toward) return;
+        var f = en.fwd ? q.s / en.len : 1 - q.s / en.len, t = en.t0 + f * (en.t1 - en.t0);
+        if (!best || Math.abs(t - tMin) < Math.abs(best.t - tMin)) best = { t: t, en: en, s: q.s };
+      });
     });
     return best;
   }
@@ -718,7 +718,7 @@
   function tripPos(trip, o, now) {
     var tMin = (now - TT.mid) / 60000, sc = schedAt(trip, o, tMin);
     if (!sc || !sc.en) return null;
-    var en = sc.en, dist = en.c0 + (en.fwd ? o.s : en.len - o.s);
+    var en = sc.en, dist = en.c0 + (en.fwd ? sc.s : en.len - sc.s);
     return { prev: trip.stops[en.hop].i, next: trip.stops[en.hop + 1].i, f: Math.max(0, Math.min(1, dist / en.tot)),
              num: trip.num, dest: trip.stops[trip.stops.length - 1].i };
   }
@@ -797,8 +797,7 @@
     var tp = tripPos(trip, o, now);
     if (!tp) return r;
     r.train = { num: tp.num, dest: STATIONS[tp.dest][0] };
-    if (r.kicker === 'התחנה הבאה' || r.unsure) {   // רכבת מזוהה לפי לוח הזמנים: המסלול שלה ידוע
-      if (r.unsure) { r.kicker = 'התחנה הבאה'; r.unsure = false; r.far = false; r.between = true; }
+    if (r.kicker === 'התחנה הבאה') {
       r.name = STATIONS[tp.next][0];
       r.view = { a: tp.prev, b: tp.next, f: tp.f, dir: true };
     }
@@ -868,7 +867,7 @@
   }
 
   // --- הקלטת נסיעות (רק אם הופעלה, ורק בטלפון): כל דגימה וההחלטה שהתקבלה, כדי לשחזר נסיעה אמיתית ולשפר ---
-  var APP_V = 'v21', REC_KEY = 'rec1', REC_MAX = 15000, rec = null, recOn = false, recDirty = 0;
+  var APP_V = 'v22', REC_KEY = 'rec1', REC_MAX = 15000, rec = null, recOn = false, recDirty = 0;
   try { recOn = localStorage.getItem('recOn') === '1'; } catch (e) {}
   function recLoad() {
     if (!rec) { try { rec = JSON.parse(localStorage.getItem(REC_KEY) || '[]'); } catch (e) { rec = []; } }
@@ -927,10 +926,28 @@
     return (tr.a === dirMemo.from || tr.b === dirMemo.from) && tr.a !== dirMemo.toward && tr.b !== dirMemo.toward;
   }
 
+  // iOS שולח שוב, בכל פתיחה, מיקום ישן מהמטמון (גם עם maximumAge: 0). ברכבת נוסעת אותה נקודה בדיוק לא חוזרת,
+  // אז נקודה שכבר ראינו (ושאינה הקודמת), או שזמן ה-GPS שלה לפני הקודמת, היא ישנה ולא משתמשים בה
+  var seenFix = {}, lastFixKey = null, lastFixTs = 0;
+  function staleFix(pos, now) {
+    var c = pos.coords, key = c.latitude.toFixed(6) + ',' + c.longitude.toFixed(6) + ',' + Math.round(c.accuracy);
+    var ts = pos.timestamp || now;
+    var stale = (key !== lastFixKey && seenFix[key] !== undefined) || ts < lastFixTs - 1000;
+    if (!stale) {
+      seenFix[key] = now; lastFixKey = key; lastFixTs = Math.max(lastFixTs, ts);
+      for (var x in seenFix) if (now - seenFix[x] > 3600000) delete seenFix[x];
+    }
+    return stale;
+  }
+
   function onPos(pos) {
     btn.classList.remove('busy');
     var now = Date.now(), acc = Math.round(pos.coords.accuracy);
     var lat = pos.coords.latitude, lon = pos.coords.longitude, gps = pos.coords.speed;
+    if (!FAKE && staleFix(pos, now)) {
+      if (recOn) recAdd({ t: now, e: 'stale', la: +lat.toFixed(6), lo: +lon.toFixed(6), a: acc, pt: pos.timestamp });
+      return;
+    }
     fixes++;
     fStep(now, lat, lon, acc, gps != null && gps >= 0 ? gps : null);
     var k = null, dir = null, tag;
@@ -963,6 +980,12 @@
       dir = k.kind === 'track' ? updateDir(k.c, acc, now) : null;
       if (dir) { dir.alts = alternatives(k, dir); fSetDir(k.c.tr.id, dir.toward); }
       var obs = k.kind === 'station' ? { st: k.a.i } : k.kind === 'track' ? { tr: k.c.tr.id, s: k.c.s, toward: dir ? dir.toward : null } : null;
+      if (obs && obs.tr !== undefined) {
+        // על פס משותף לכמה ענפים (למשל נתב״ג וכפר חב״ד לפני ההגנה) התצפית מתאימה לכל אחד מהם, לא רק לזה שנבחר
+        obs.alt = (k.cands || []).filter(function (x) {
+          return x.tr.id !== k.c.tr.id && x.d <= k.c.d + 40 && (obs.toward == null || x.tr.a === obs.toward || x.tr.b === obs.toward);
+        }).map(function (x) { return { tr: x.tr.id, s: x.s }; });
+      }
       if (obs) noteObs(now, obs);
       if (k.kind === 'track' && dir) est = { tr: k.c.tr, s: k.c.s, toward: dir.toward, v: gps > 2 ? gps : dir.speed || null, t: now, sure: dir.sure };
       else if (k.kind === 'station') est = { station: k.a.i, t: now };
@@ -982,7 +1005,7 @@
     flog = flog.slice(0, 10);
     if (recOn) {
       var id0 = identState && identState.best;
-      recAdd({ t: now, la: +lat.toFixed(6), lo: +lon.toFixed(6), a: acc, v: gps == null ? null : +gps.toFixed(1),
+      recAdd({ t: now, pt: pos.timestamp, la: +lat.toFixed(6), lo: +lon.toFixed(6), a: acc, v: gps == null ? null : +gps.toFixed(1),
                h: pos.coords.heading == null || isNaN(pos.coords.heading) ? null : Math.round(pos.coords.heading),
                g: tag, k: last.r.kicker || '', n: last.r.name, ap: last.r.approx ? 1 : 0,
                tn: last.r.train ? last.r.train.num : null, tb: id0 ? id0.trip.num + ':' + id0.p.toFixed(2) : null,
@@ -1043,7 +1066,7 @@
 
   btn.addEventListener('click', start);
   document.addEventListener('visibilitychange', function () {
-    if (document.hidden) { recAdd({ t: Date.now(), e: 'stop' }); recSave(true); stop(); } else start();
+    if (document.hidden) { recAdd({ t: Date.now(), e: 'stop' }); recSave(true); stop(); } else resume();
   });
   window.addEventListener('pageshow', resume);
   window.addEventListener('focus', resume);

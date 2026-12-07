@@ -47,7 +47,9 @@ let prevNow = '', prevThen = '', prevStrip = '', mi = 0, diff = 0;
 for (let i = 0; i < fixes.length; i++) {
   const x = fixes[i];
   await ctx.setGeolocation({ latitude: x.la, longitude: x.lo, accuracy: x.a, ...(x.v != null ? { speed: x.v } : {}), ...(x.h != null ? { heading: x.h } : {}) });
-  await p.clock.runFor(Math.max(1, (i + 1 < fixes.length ? fixes[i + 1].t : x.t + 1000) - x.t));
+  const gap = Math.max(1, (i + 1 < fixes.length ? fixes[i + 1].t : x.t + 1000) - x.t);
+  // long gaps (the app was in the background): jump over them instead of running every timer in between
+  if (gap > 60000) { await p.clock.runFor(1000); await p.clock.fastForward(gap - 1000); } else await p.clock.runFor(gap);
   const now = ((await p.textContent('#kicker')).trim() + ' ' + (await p.textContent('#name')).trim()).trim();
   const then = ((x.k || '') + ' ' + (x.n || '')).trim();
   const note = (await p.textContent('#note')).split('\n')[0];
