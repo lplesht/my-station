@@ -43,7 +43,7 @@ await p.addInitScript(() => { try { localStorage.setItem('dbg', '1'); localStora
 await p.clock.install({ time: fixes[0].t - 1000 });
 await p.goto('https://replay.local/index.html');
 
-let prevNow = '', prevThen = '', mi = 0, diff = 0;
+let prevNow = '', prevThen = '', prevStrip = '', mi = 0, diff = 0;
 for (let i = 0; i < fixes.length; i++) {
   const x = fixes[i];
   await ctx.setGeolocation({ latitude: x.la, longitude: x.lo, accuracy: x.a, ...(x.v != null ? { speed: x.v } : {}), ...(x.h != null ? { heading: x.h } : {}) });
@@ -51,13 +51,17 @@ for (let i = 0; i < fixes.length; i++) {
   const now = ((await p.textContent('#kicker')).trim() + ' ' + (await p.textContent('#name')).trim()).trim();
   const then = ((x.k || '') + ' ' + (x.n || '')).trim();
   const note = (await p.textContent('#note')).split('\n')[0];
+  // the route strip, right to left as drawn (behind → ahead), or '-' when hidden
+  const strip = await p.evaluate(() => { const el = document.getElementById('strip'); if (el.hasAttribute('hidden')) return '-';
+    return [...el.querySelectorAll('circle.node')].sort((a, b) => b.getAttribute('cx') - a.getAttribute('cx'))
+      .map((c) => { let t = c.nextElementSibling, s = ''; while (t && t.tagName === 'text') { s += (s ? ' ' : '') + t.textContent; t = t.nextElementSibling; } return s; }).join(' › '); });
   let mark = '';
   while (mi < marks.length && marks[mi].t <= x.t) { mark += '  ◀◀ MARK ' + clock(marks[mi].t); mi++; }
   if (now !== then) diff++;
-  if (ALL || mark || now !== prevNow || then !== prevThen) {
-    console.log(`${clock(x.t)} ±${String(x.a).padStart(4)}m ${x.v == null ? '   -' : String(Math.round(x.v * 3.6)).padStart(4)}km/h  then: ${then.padEnd(38)} now: ${now}${now === then ? '' : '  ≠'}   [${x.g || ''} → ${(await p.evaluate(() => (document.getElementById('dbg').textContent.split('--\n')[1] || '').split('\n')[0].split('  ')[3] || ''))}] ${note}${mark}`);
+  if (ALL || mark || now !== prevNow || then !== prevThen || strip !== prevStrip) {
+    console.log(`${clock(x.t)} ±${String(x.a).padStart(4)}m ${x.v == null ? '   -' : String(Math.round(x.v * 3.6)).padStart(4)}km/h  then: ${then.padEnd(38)} now: ${now}${now === then ? '' : '  ≠'}   [${x.g || ''} → ${(await p.evaluate(() => (document.getElementById('dbg').textContent.split('--\n')[1] || '').split('\n')[0].split('  ')[3] || ''))}] ${note}  strip: ${strip}${mark}`);
   }
-  prevNow = now; prevThen = then;
+  prevNow = now; prevThen = then; prevStrip = strip;
 }
 while (mi < marks.length) { console.log(`◀◀ MARK ${clock(marks[mi].t)} (after the last fix), shown: ${marks[mi].k || ''} ${marks[mi].n || ''}`); mi++; }
 console.log(`\n${diff} of ${fixes.length} fixes show something different now than during the trip`);
