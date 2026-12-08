@@ -247,7 +247,8 @@
         });
         var fwd = dir.toward === tr.b;
         return { kicker: 'התחנה הבאה', name: names.join(' / '), d: a.d, between: true, rem: rem,
-                 view: { a: fwd ? tr.a : tr.b, b: dir.toward, f: fwd ? k.c.s / tr.len : 1 - k.c.s / tr.len, dir: true } };
+                 view: { a: fwd ? tr.a : tr.b, b: dir.toward, f: fwd ? k.c.s / tr.len : 1 - k.c.s / tr.len, dir: true,
+                         bName: names.length > 1 ? names.join(' / ') : null } };
       }
     }
     return { kicker: 'התחנה הקרובה ביותר', name: a.n, d: a.d, far: true };
@@ -262,7 +263,7 @@
   var seenSt = null, lastRem = null;   // התחנה האחרונה שראינו את עצמנו בה; כמה נשאר עד התחנה הבאה בדגימה הקודמת
   var SEEN_MS = 20 * 60000, ARRIVE_M = 600;
 
-  function updateDir(c, acc, now) {
+  function updateDir(c, acc, now, cands) {
     if (curTrack !== c.tr.id) {
       // עברנו לקטע אחר: אם הגענו לתחנה שפנינו אליה, ממשיכים לקצה השני של הקטע החדש
       if (dirMemo && (c.tr.a === dirMemo.toward || c.tr.b === dirMemo.toward)) {
@@ -296,8 +297,10 @@
       if (Math.abs(ds) >= need) {
         var fr = to === c.tr.b ? c.tr.a : c.tr.b;
         // בטוח רק אם זה המשך של כיוון בטוח, או שראינו את עצמנו בתחנת המוצא לא מזמן
-        var sure = dirMemo && dirMemo.toward === to && dirMemo.from === fr ? dirMemo.sure
-                 : !!(seenSt && seenSt.i === fr && now - seenSt.at <= SEEN_MS);
+        // בטוח: המשך של כיוון בטוח, או שראינו את עצמנו בתחנת המוצא לא מזמן, או שאין כאן ענף אחר על אותו פס
+        // שמגיע לאותה תחנה ממקום אחר (אז תחנת המוצא היא בהכרח הקצה השני של הקטע)
+        var cont = dirMemo && dirMemo.toward === to && dirMemo.from === fr;
+        var sure = (cont && dirMemo.sure) || !!(seenSt && seenSt.i === fr && now - seenSt.at <= SEEN_MS) || !otherOrigin(c, cands, to, fr);
         dirMemo = { toward: to, from: fr, at: now, speed: Math.abs(ds) / (age / 1000), sure: sure };
         break;
       }
@@ -306,6 +309,14 @@
     var rem = Math.max(0, dirMemo.toward === c.tr.b ? c.tr.len - c.s : c.s);
     lastRem = rem;
     return { toward: dirMemo.toward, rem: rem, speed: dirMemo.speed, sure: !!dirMemo.sure };
+  }
+
+  // יש מסילה אחרת על אותו פס שמגיעה לתחנה to ממקום אחר מ-fr? אז לא ידוע מאיפה באנו
+  function otherOrigin(c, cands, to, fr) {
+    return (cands || []).some(function (x) {
+      if (x.tr.id === c.tr.id || x.d > c.d + 40) return false;
+      return (x.tr.a === to && x.tr.b !== fr) || (x.tr.b === to && x.tr.a !== fr);
+    });
   }
 
   // כמה ענפים עוברים באותו מקום (עוד לפני שנפרדו): התחנה הבאה תלויה בקו, ומציגים את כולן
@@ -350,9 +361,9 @@
     g.appendChild(svg('text', { x: x, y: y, 'class': cls }, l1));
     if (l2) g.appendChild(svg('text', { x: x, y: y + 12, 'class': cls }, l2));
   }
-  function node(g, x, i, cls, nameCls) {
+  function node(g, x, i, cls, nameCls, name) {
     g.appendChild(svg('circle', { cx: x, cy: 40, r: cls === 'here' ? 9 : 6, 'class': 'node ' + cls }));
-    label(g, x, 66, STATIONS[i][0], nameCls);
+    label(g, x, 66, name || STATIONS[i][0], nameCls);
   }
   function drawStrip(v, approx) {
     var el = document.getElementById('strip');
@@ -370,14 +381,15 @@
       tx = 160;
     } else {
       var adjacent = (NB[v.a] || []).indexOf(v.b) >= 0;
-      var pre = adjacent ? otherEnd(v.a, v.b) : null, post = adjacent ? otherEnd(v.b, v.a) : null;
+      // כמה תחנות הבאות אפשריות (ענפים שעוד לא נפרדו): כולן בשם, ומה שאחריהן לא ידוע
+      var pre = adjacent ? otherEnd(v.a, v.b) : null, post = adjacent && !v.bName ? otherEnd(v.b, v.a) : null;
       el.appendChild(svg('line', { x1: X.pre, y1: 40, x2: X.a, y2: 40, 'class': 'rail' + (pre === null ? ' open' : '') }));
       el.appendChild(svg('line', { x1: X.b, y1: 40, x2: X.post, y2: 40, 'class': 'rail' + (post === null ? ' open' : '') }));
       el.appendChild(svg('line', { x1: X.a, y1: 40, x2: X.b, y2: 40, 'class': 'live' }));
       if (pre !== null) node(el, X.pre, pre, 'dim', 'dim');
       if (post !== null) node(el, X.post, post, 'dim', 'dim');
       node(el, X.a, v.a, '', '');
-      node(el, X.b, v.b, '', '');
+      node(el, X.b, v.b, '', '', v.bName);
       if (v.dir) el.appendChild(svg('path', { d: 'M ' + (X.b + 24) + ' 33 l -8 7 l 8 7', 'class': 'arrow' }));
       tx = X.a - Math.max(0, Math.min(1, v.f)) * (X.a - X.b);
     }
@@ -670,9 +682,9 @@
   function schedAt(trip, o, tMin) {   // מתי הנסיעה אמורה להיות בנקודת התצפית (דקות מחצות), ואיזו כניסה
     if (o.st !== undefined) return trip.stTime[o.st] === undefined ? null : { t: trip.stTime[o.st] };
     var best = null;
-    [{ tr: o.tr, s: o.s }].concat(o.alt || []).forEach(function (q) {
+    [{ tr: o.tr, s: o.s, toward: o.toward }].concat(o.alt || []).forEach(function (q) {
       (trip.byTr[q.tr] || []).forEach(function (en) {
-        if (o.toward != null && (en.fwd ? NET[q.tr].b : NET[q.tr].a) !== o.toward) return;
+        if (q.toward != null && (en.fwd ? NET[q.tr].b : NET[q.tr].a) !== q.toward) return;
         var f = en.fwd ? q.s / en.len : 1 - q.s / en.len, t = en.t0 + f * (en.t1 - en.t0);
         if (!best || Math.abs(t - tMin) < Math.abs(best.t - tMin)) best = { t: t, en: en, s: q.s };
       });
@@ -867,7 +879,7 @@
   }
 
   // --- הקלטת נסיעות (רק אם הופעלה, ורק בטלפון): כל דגימה וההחלטה שהתקבלה, כדי לשחזר נסיעה אמיתית ולשפר ---
-  var APP_V = 'v22', REC_KEY = 'rec1', REC_MAX = 15000, rec = null, recOn = false, recDirty = 0;
+  var APP_V = 'v23', REC_KEY = 'rec1', REC_MAX = 15000, rec = null, recOn = false, recDirty = 0;
   try { recOn = localStorage.getItem('recOn') === '1'; } catch (e) {}
   function recLoad() {
     if (!rec) { try { rec = JSON.parse(localStorage.getItem(REC_KEY) || '[]'); } catch (e) { rec = []; } }
@@ -977,14 +989,25 @@
       holdSince = null;
       curStation = k.kind === 'station' ? k.a.i : null;
       if (curStation !== null) seenSt = { i: curStation, at: now };
-      dir = k.kind === 'track' ? updateDir(k.c, acc, now) : null;
+      dir = k.kind === 'track' ? updateDir(k.c, acc, now, k.cands) : null;
       if (dir) { dir.alts = alternatives(k, dir); fSetDir(k.c.tr.id, dir.toward); }
       var obs = k.kind === 'station' ? { st: k.a.i } : k.kind === 'track' ? { tr: k.c.tr.id, s: k.c.s, toward: dir ? dir.toward : null } : null;
       if (obs && obs.tr !== undefined) {
         // על פס משותף לכמה ענפים (למשל נתב״ג וכפר חב״ד לפני ההגנה) התצפית מתאימה לכל אחד מהם, לא רק לזה שנבחר
-        obs.alt = (k.cands || []).filter(function (x) {
-          return x.tr.id !== k.c.tr.id && x.d <= k.c.d + 40 && (obs.toward == null || x.tr.a === obs.toward || x.tr.b === obs.toward);
-        }).map(function (x) { return { tr: x.tr.id, s: x.s }; });
+        // (גם ענף שמתפצל קדימה מאותה תחנת מוצא, למשל אשדוד ליבנה מערב או ליבנה מזרח)
+        var to0 = obs.toward, fr0 = to0 == null ? null : to0 === k.c.tr.b ? k.c.tr.a : k.c.tr.b;
+        obs.alt = [];
+        (k.cands || []).forEach(function (x) {
+          if (x.tr.id === k.c.tr.id || x.d > k.c.d + 40) return;
+          var t = null;
+          if (to0 != null) {
+            if (x.tr.a === to0 || x.tr.b === to0) t = to0;
+            else if (x.tr.a === fr0) t = x.tr.b;
+            else if (x.tr.b === fr0) t = x.tr.a;
+            else return;
+          }
+          obs.alt.push({ tr: x.tr.id, s: x.s, toward: t });
+        });
       }
       if (obs) noteObs(now, obs);
       if (k.kind === 'track' && dir) est = { tr: k.c.tr, s: k.c.s, toward: dir.toward, v: gps > 2 ? gps : dir.speed || null, t: now, sure: dir.sure };
